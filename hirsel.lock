@@ -12,9 +12,9 @@ pkg_v1.Lock(
         ("hirsel.ai/hgrep@0", LockRow(
             kind: Member(
                 version: "0.1.0",
-                dir: ".",
+                dir: "lib",
             ),
-            edges: ["hirsel.ai/glob@1", "hirsel.ai/regex@2", "std@1"],
+            edges: ["hirsel.ai/regex@2", "std@1"],
         )),
         ("hirsel.ai/regex@2", LockRow(
             kind: Published(
@@ -29,6 +29,20 @@ pkg_v1.Lock(
                 version: "1.2.0",
                 root: "sha256:d6633a243c2e4e1f909a27902e908cdf4dc73d8e8ab1a3ba8d0a6813e933c188",
                 source: Via("hirsel.ai/regex@2"),
+            ),
+            edges: ["std@1"],
+        )),
+        ("local/hgrep@0", LockRow(
+            kind: Member(
+                version: "0.1.0",
+                dir: ".",
+            ),
+            edges: ["hirsel.ai/glob@1", "hirsel.ai/hgrep@0", "std@1"],
+        )),
+        ("local/hgrep_differential@0", LockRow(
+            kind: Member(
+                version: "0.1.0",
+                dir: "tests",
             ),
             edges: ["std@1"],
         )),

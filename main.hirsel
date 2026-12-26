@@ -21,6 +21,8 @@ fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u
         success: false,
         failed: false,
         broken: false,
+        written: 0,
+        totals: empty_stats(),
     )
     let mut buf: Bytes = list.with_capacity(BLOCK)
     for path in c.paths {
@@ -36,6 +38,9 @@ fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u
         }
     }
     if !r.broken {
+        if c.report == Json && !c.quiet {
+            json_summary(mut r)
+        }
         flush(mut r)?
     }
     if r.failed && !(c.quiet && r.success) {

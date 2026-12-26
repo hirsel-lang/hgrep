@@ -85,9 +85,60 @@ fn execute(
     Ok(Output(status: code, data: take data, diagnostic: !list.is_empty(diag)))
 }
 
+fn normalized_events(data: Bytes) -> Result[Bytes, String] {
+    let Some(text) = string.view_utf8(data) else {
+        return Error("non-UTF-8 JSON")
+    }
+    let mut result = string.new()
+    let mut at = 0u64
+    let mut summary = false
+    while let Some((line, end)) = string.next_line(text, at) {
+        if summary {
+            return Error("unexpected event after summary")
+        }
+        region arena {
+            let doc = std.json.parse(arena, line) ?=> |_| "invalid JSON event"
+            let kind = std.json.text_field(doc, "type") ?=> |_| "missing event type"
+            if kind == "summary" || kind == "end" {
+                summary = kind == "summary"
+                let Some(payload) = std.json.field(doc, "data") else {
+                    return Error("missing data")
+                }
+                let Some(stats) = std.json.field(payload, "stats") else {
+                    return Error("missing stats")
+                }
+                string.push(mut result, kind)
+                for key in [
+                    "searches",
+                    "searches_with_match",
+                    "matched_lines",
+                    "matches",
+                    "bytes_printed",
+                    "bytes_searched",
+                ] {
+                    let value = std.json.u64_field(stats, key) ?=> |_| "missing \(key)"
+                    string.push(mut result, " \(value)")
+                }
+            } else {
+                string.push(mut result, line)
+            }
+        }
+        string.push_char(mut result, '\n')
+        at = end
+    }
+    if !summary {
+        return Error("missing JSON summary")
+    }
+    Ok(string.into_bytes(take result))
+}
+
 fn compare(mut s: Suite, words: List[String], text: String) -> Result[(), String] waits {
-    let reference = execute(s, true, words, text)?
-    let actual = execute(s, false, words, text)?
+    let mut reference = execute(s, true, words, text)?
+    let mut actual = execute(s, false, words, text)?
+    if !list.is_empty(words) && words[0] == "--json" {
+        reference.data = normalized_events(reference.data)?
+        actual.data = normalized_events(actual.data)?
+    }
     if actual.status != reference.status
         || actual.diagnostic != reference.diagnostic
         || list.compare_bytes(actual.data, reference.data) != Equal {
@@ -161,6 +212,8 @@ fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
     let b = "\(name)/skip.rs"
     let binary = "\(name)/binary"
     compare(mut s, ["-Hn", "hit", clone(a), clone(b)], "")?
+    compare(mut s, ["-nC1", "hit", clone(a), clone(b)], "")?
+    compare(mut s, ["--json", "-C1", "hit", clone(a), clone(b)], "")?
     compare(mut s, ["-I", "hit", clone(a), "-"], "hit\n")?
     compare(mut s, ["-0l", "hit", clone(a), clone(b)], "")?
     compare(mut s, ["hit", clone(binary)], "")?
@@ -168,6 +221,11 @@ fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
     compare(mut s, ["-c", "hit", clone(binary)], "")?
     compare(mut s, ["hit", "\(name)/missing", clone(a)], "")?
     compare(mut s, ["-q", "hit", "\(name)/missing", clone(a)], "")?
+    compare(mut s, ["hit", ""], "")?
+    let bytes_path = "\(name)/invalid"
+    std.file.write(root, "invalid", b"hit\xff\n\xfehit") ?=> |_| "cannot write raw-byte fixture"
+    compare(mut s, ["-n", "hit", clone(bytes_path)], "")?
+    compare(mut s, ["--json", "hit", clone(bytes_path)], "")?
     Ok(())
 }
 
@@ -218,6 +276,29 @@ fn streams(mut s: Suite) -> Result[(), String] waits {
     }
     compare(mut s, ["hit", "-"], "pre\0hit\n")?
     compare(mut s, ["-an", "hit"], "pre\0hit\n")?
+    let context = "0\n1\nhit\n3\n4\nhit\nhit\n7\n8\n9\n10\n11\nhit\n13\n14\n"
+    for flags in ["-nC1", "-nC2", "-HB2", "-A3", "-C9", "-oC1", "-C1", "-B1", "-vC1", "-voC1"] {
+        compare(mut s, [string.from(flags), "h|it"], context)?
+        compare(mut s, [string.from(flags), "-m2", "h|it"], context)?
+    }
+    compare(mut s, ["-n", "--before-context=2", "--after-context", "1", "hit"], context)?
+    compare(mut s, ["-B", "bad", "hit"], context)?
+    compare(mut s, ["--json", "-m2", "-C1", "hit"], context)?
+    let json_cases: List[
+        List[String],
+    ] = [
+        ["--json", "hi"],
+        ["--json", "-C2", "hi"],
+        ["--json", "-i", "hi"],
+        ["--json", "-o", "β"],
+        ["--json", "-v", "hi"],
+        ["--json", "absent"],
+        ["--json", "^|$"],
+    ]
+    for words in json_cases {
+        compare(mut s, words, sample)?
+    }
+    compare(mut s, ["--json", "."], "a\\b\n\"quote\"\n\tβ\nunterminated")?
     for size in [
         65530u64,
         65531u64,

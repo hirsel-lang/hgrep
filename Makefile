@@ -7,7 +7,7 @@ build:
 	$(HIRSEL) build . --release --grant Stdin --grant Stdout --grant Stderr --dir "$(ROOT)" -o target/hgrep
 
 test:
-	$(HIRSEL) test . --all
+	$(HIRSEL) test lib --all
 
 .PHONY: compare
 compare: build

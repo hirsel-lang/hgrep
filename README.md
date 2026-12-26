@@ -15,10 +15,11 @@ pins [regex](https://github.com/hirsel-lang/regex) and
 mkdir -p target
 hirsel build . --release --grant Stdin --grant Stdout --grant Stderr --dir / -o target/hgrep
 target/hgrep -n 'fn [a-z_]+\(' .
-target/hgrep -Fiw error logs/
+target/hgrep -Fiw -C2 error logs/
+target/hgrep --json 'warn|error' logs/
 target/hgrep -g '*.rs' -g '!vendor/**' -l TODO .
 printf 'a\nabc\n' | target/hgrep -x a
-hirsel test . --all
+hirsel test lib --all
 ```
 
 `make build` uses that command. The directory grant covers the whole
@@ -31,7 +32,8 @@ Run `make compare` with ripgrep 16 on PATH to check the release CLI against
 real files and piped data, including generated lines, ignore trees, invalid
 input, and long lines split around 64 KiB boundaries. Only this separate test
 driver gets permission to launch programs. It compares stdout bytes, exit
-status and the presence of diagnostics.
+status and the presence of diagnostics. For JSON it compares the content
+events and six numeric search counters, excluding timings.
 
 ## Searching
 
@@ -51,20 +53,33 @@ or path beginning with a dash, or pass the pattern with `-e`.
   paths and `-q` stops on success. Exit statuses are 0 for a selection,
   1 for no selection and 2 for errors. A quiet match takes priority over
   an earlier file error.
+* `-B N`, `-A N` and `-C N` show preceding, following or surrounding lines.
+  Overlapping windows are merged. Separate windows get a `--` line.
+* `--json` emits JSON Lines with begin, match, context, end and summary
+  events. Line numbers start at one. File offsets and half-open submatch
+  ranges count bytes from zero. Valid UTF-8 uses `text`, other data uses
+  base64 in `bytes`. Statistics count consumed bytes and omit elapsed
+  times. An early stop can give a different byte count from ripgrep.
 * Directory searches walk sorted siblings depth first, skip symbolic links
   and hidden names by default, and use local `.rgignore`, `.ignore`,
   `.gitignore` (in Git trees) and `.git/info/exclude`. A later `-g` takes
   precedence. Explicit file paths bypass these filters.
 * Input is read in 64 KiB blocks. A line crossing a block boundary is
   retained until its end. Memory depends on the longest line, matcher,
-  output buffer and active directories. The build gives the process a
+  output buffer, active directories and requested preceding context. The build gives the process a
   1 GiB logical allocation limit. The final unterminated line is searched.
   LF is the default separator, so CR stays in the line unless `--crlf` is set.
 * NUL bytes normally stop recursive search of a file. Explicit inputs and
   `--binary` use NUL as a separator and report binary matches. Earlier
-  blocks may already have printed. `-a` treats the original bytes as text.
+  blocks may already have printed. JSON keeps NUL in the line and reports
+  the first binary offset. `-a` treats the original bytes as text.
 
 ## Library
+
+Add the matcher to a Hirsel project with
+`hirsel add github:hirsel-lang/hgrep/lib --as hgrep`. The library member
+has no directory, terminal or process authority. The following example
+fits inside a function returning `Result[(), String]`.
 
 ```hirsel
 let mut opts = hgrep.defaults()
@@ -86,6 +101,8 @@ terminator.
 
 This is a subset of the ripgrep and bgrep interfaces. It is single-threaded
 and does not implement terminal styling, PCRE, multiline search, compressed
-files, replacements, file types, context or JSON. Paths must be UTF-8.
+files, replacements or file types. Patterns must be single-line. The regex
+engine may accept escaped line breaks that ripgrep rejects, but the matcher
+never joins adjacent input lines. Paths must be UTF-8.
 Ignore files must be readable UTF-8 of at most 4 MiB. Malformed or unreadable
 ignore files are skipped. Global Git excludes and configuration are not read.

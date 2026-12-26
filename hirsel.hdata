@@ -1,50 +1,37 @@
-pkg_v1.Package(
-    name: "hirsel.ai/hgrep",
-    version: "0.1.0",
-    min_hirsel: "0.6.0",
-    description: Some("Line-oriented regular expression and literal search for files and streams."),
-    charge: ChargeV1,
-    sources: [
-        ("search.hirsel", "hgrep"),
-        ("args.hirsel", "main"),
-        ("stream.hirsel", "main"),
-        ("walk.hirsel", "main"),
-        ("main.hirsel", "main"),
-    ],
-    dependencies: [
-        (
-            "glob",
-            Published(
-                package: "hirsel.ai/glob",
-                major: 1,
-                root: "sha256:087c480f0db341a1362ab5fbc925dbbf67e4ee68ac6eb9a06906e581a461d2ca",
-                locator: Git(
-                    url: "https://github.com/hirsel-lang/glob",
-                    rev: "a47d67af91fa1347b8020dc67ab7ee18ab750602",
-                ),
-                authority: [],
-            ),
+pkg_v1.Workspace(
+    members: ["lib", "tests"],
+    root_package: Some(Package(
+        name: "local/hgrep",
+        version: "0.1.0",
+        min_hirsel: "0.6.0",
+        description: Some(
+            "Line-oriented regular expression and literal search for files and streams.",
         ),
-        (
-            "regex",
-            Published(
-                package: "hirsel.ai/regex",
-                major: 2,
-                root: "sha256:3babbabc033729c1861789f9bcc7a15044a24d65f0f0215254726450ec001f24",
-                locator: Git(
-                    url: "https://github.com/hirsel-lang/regex",
-                    rev: "a2ef7eedc4d67ef5625da37c842a13c580ec8d8b",
+        charge: ChargeV1,
+        sources: [
+            ("args.hirsel", "main"),
+            ("stream.hirsel", "main"),
+            ("report.hirsel", "main"),
+            ("walk.hirsel", "main"),
+            ("main.hirsel", "main"),
+        ],
+        dependencies: [
+            (
+                "glob",
+                Published(
+                    package: "hirsel.ai/glob",
+                    major: 1,
+                    root: "sha256:087c480f0db341a1362ab5fbc925dbbf67e4ee68ac6eb9a06906e581a461d2ca",
+                    locator: Git(
+                        url: "https://github.com/hirsel-lang/glob",
+                        rev: "a47d67af91fa1347b8020dc67ab7ee18ab750602",
+                    ),
+                    authority: [],
                 ),
-                authority: [],
             ),
-        ),
-        ("std", Toolchain(package: "std", major: 1, authority: [])),
-    ],
-    build: Some(Build(root_limit: Some(1073741824))),
-    tests: Some(Tests(
-        sources: [("laws.hirsel", "hgrep")],
-        root_limit: Some(268435456),
-        grants: [],
-        runs: [],
+            ("hgrep", Path(package: "hirsel.ai/hgrep", major: 0, path: "lib", authority: [])),
+            ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ],
+        build: Some(Build(root_limit: Some(1073741824))),
     )),
 )
