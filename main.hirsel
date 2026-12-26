@@ -24,7 +24,7 @@ fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u
         written: 0,
         totals: empty_stats(),
     )
-    let mut buf: Bytes = list.with_capacity(BLOCK)
+    let mut buf: Bytes = list.with_capacity(4 * BLOCK)
     for path in c.paths {
         if path == "-" {
             if let Error(msg) = search_input(mut r, c, "<stdin>", true, Stdin(input), mut buf) {

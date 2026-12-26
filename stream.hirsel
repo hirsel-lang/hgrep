@@ -89,7 +89,7 @@ fn print_line(
     }
     path_prefix(mut r, c, f, separator)
     if c.numbers {
-        append(mut r, "\(number)")
+        bytebuf.write(mut r.pending, "\(number)")
         list.push(mut r.pending, separator)
     }
     list.append(mut r.pending, data)
@@ -188,6 +188,97 @@ fn read_block(mut src: std.io.Input, mut buf: Bytes) -> Result[u64, String] wait
     }
 }
 
+fn literal_rows(c: Config) -> bool {
+    if c.search.ignore_case || c.search.whole || list.len(c.patterns) != 1 {
+        return false
+    }
+    let p = c.patterns[0]
+    let width = string.byte_len(p)
+    width >= 2 && width <= 16 && (c.search.fixed || hgrep.is_literal(p))
+}
+
+fn ascii_word(b: u8) -> bool {
+    int.is_ascii_alnum(b) || b == b'_'
+}
+
+fn scan_rows(
+    mut r: Runner,
+    c: Config,
+    mut f: Source,
+    data: Bytes,
+    from: u64,
+) -> Result[(u64, bool), String] waits {
+    let needle = string.as_bytes(c.patterns[0])
+    let size = list.len(needle)
+    let second = if needle[0] == needle[size - 1] {
+        1u64
+    } else {
+        size - 1
+    }
+    let first_byte: Simd[u8, 32] = simd.splat(needle[0])
+    let second_byte: Simd[u8, 32] = simd.splat(needle[second])
+    let newline: Simd[u8, 32] = simd.splat(b'\n')
+    let n = list.len(data)
+    let mut at = from
+    let mut start = from
+    let mut matched = false
+    while n - at >= 64 + size {
+        let a: Simd[u8, 32] = list.lanes(data, at)
+        let b: Simd[u8, 32] = list.lanes(data, at + 32)
+        let x: Simd[u8, 32] = list.lanes(data, at + second)
+        let y: Simd[u8, 32] = list.lanes(data, at + 32 + second)
+        let ends = simd.bitmask(simd.eq(a, newline)) | (simd.bitmask(simd.eq(b, newline)) << 32)
+        let low = simd.bitmask(simd.eq(a, first_byte) & simd.eq(x, second_byte))
+        let high = simd.bitmask(simd.eq(b, first_byte) & simd.eq(y, second_byte))
+        let mut events = ends | low | (high << 32)
+        while events != 0 {
+            let bit = events & int.wrapping_sub(0u64, events)
+            let pos = at + int.widen(int.trailing_zeros(events))
+            events &= events - 1
+            if (ends & bit) == 0 {
+                if matched
+                    || list.compare_bytes(needle, list.slice(data, pos, pos + size)) != Equal {
+                    continue
+                }
+                if c.search.word {
+                    let left = if pos == 0 {
+                        b'\n'
+                    } else {
+                        data[pos - 1]
+                    }
+                    let right = data[pos + size]
+                    if left >= 128 || right >= 128 {
+                        return Ok((start, false))
+                    }
+                    if ascii_word(left) || ascii_word(right) {
+                        continue
+                    }
+                }
+                matched = true
+                continue
+            }
+            f.number += 1
+            if matched != c.invert {
+                f.selected += 1
+                f.hits += 1
+                if c.quiet || c.report == Paths || c.report == Missing {
+                    return Ok((start, true))
+                }
+                if c.report == Lines {
+                    print_line(mut r, c, f, list.slice(data, start, pos), false, f.number, false)?
+                }
+                if c.limit == Some(f.selected) {
+                    return Ok((start, true))
+                }
+            }
+            start = pos + 1
+            matched = false
+        }
+        at += 64
+    }
+    Ok((start, false))
+}
+
 fn scan_complete(
     mut r: Runner,
     c: Config,
@@ -233,6 +324,96 @@ fn scan_complete(
     Ok(false)
 }
 
+type ScanMode: key = PerLine | FindMatch | ShortLiteral
+
+fn scan_mode(c: Config, m: hgrep.Matcher) -> ScanMode {
+    if detailed(c) || !hgrep.can_search_block(m) || c.only || c.crlf || c.report == Matches {
+        return PerLine
+    }
+    if literal_rows(c) {
+        return ShortLiteral
+    }
+    if c.invert {
+        PerLine
+    } else {
+        FindMatch
+    }
+}
+
+fn dense(c: Config, data: Bytes, start: u64) -> bool {
+    if c.invert || c.report == Count || c.search.word {
+        return true
+    }
+    let sample = 1024u64
+    list.len(data) - start >= sample
+        && list.find_bytes(
+            list.slice(data, start, start + sample),
+            0,
+            string.as_bytes(c.patterns[0]),
+        )
+            != None
+}
+
+fn scan_buffer(
+    mut r: Runner,
+    c: Config,
+    mut f: Source,
+    buf: Bytes,
+    mut carry: Bytes,
+    mode: ScanMode,
+) -> Result[bool, String] waits {
+    let n = list.len(buf)
+    let mut at = 0u64
+    if mode != PerLine && f.binary_at == None {
+        if !list.is_empty(carry) {
+            let Some(end) = list.find_byte(buf, 0, n, b'\n') else {
+                list.append(mut carry, buf)
+                return Ok(false)
+            }
+            list.append(mut carry, list.slice(buf, 0, end))
+            if scan_line(mut r, c, mut f, carry, true)? {
+                return Ok(true)
+            }
+            list.clear(mut carry)
+            at = end + 1
+        }
+        let mut complete = n
+        while complete > at && buf[complete - 1] != b'\n' {
+            complete -= 1
+        }
+        let data = list.slice(buf, 0, complete)
+        if mode == ShortLiteral && dense(c, data, at) {
+            let (next, done) = scan_rows(mut r, c, mut f, data, at)?
+            if done {
+                return Ok(true)
+            }
+            at = next
+        } else {
+            if scan_complete(mut r, c, mut f, data, at)? {
+                return Ok(true)
+            }
+            at = complete
+        }
+    }
+    while let Some(end) = list.find_byte(buf, at, n, b'\n') {
+        let part = list.slice(buf, at, end)
+        if list.is_empty(carry) {
+            if scan_line(mut r, c, mut f, part, true)? {
+                return Ok(true)
+            }
+        } else {
+            list.append(mut carry, part)
+            if scan_line(mut r, c, mut f, carry, true)? {
+                return Ok(true)
+            }
+            list.clear(mut carry)
+        }
+        at = end + 1
+    }
+    list.append(mut carry, list.slice(buf, at, n))
+    Ok(false)
+}
+
 fn scan(
     mut r: Runner,
     c: Config,
@@ -242,12 +423,7 @@ fn scan(
 ) -> Result[bool, String] waits {
     let mut carry: Bytes = list.new()
     let mut offset = 0u64
-    let blocks = !detailed(c)
-        && hgrep.can_search_block(r.matcher)
-        && !c.invert
-        && !c.only
-        && !c.crlf
-        && c.report != Matches
+    let mode = scan_mode(c, r.matcher)
     loop {
         let n = read_block(mut src, mut buf)?
         if n == 0 {
@@ -256,10 +432,23 @@ fn scan(
             }
             break
         }
+        let mut begin = 0u64
         if !c.text {
             let mut start = 0u64
             while let Some(zero) = list.find_byte(buf, start, n, 0) {
                 if f.binary_at == None {
+                    begin = zero - zero % BLOCK
+                    if begin > 0
+                        && scan_buffer(
+                            mut r,
+                            c,
+                            mut f,
+                            list.slice(buf, 0, begin),
+                            mut carry,
+                            mode,
+                        )? {
+                        return Ok(true)
+                    }
                     f.binary_at = Some(offset + zero)
                 }
                 if !f.explicit && !c.binary {
@@ -285,46 +474,9 @@ fn scan(
                 start = zero + 1
             }
         }
-        let mut at = 0u64
-        if blocks && f.binary_at == None {
-            if !list.is_empty(carry) {
-                let Some(end) = list.find_byte(buf, 0, n, b'\n') else {
-                    list.append(mut carry, buf)
-                    offset += n
-                    continue
-                }
-                list.append(mut carry, list.slice(buf, 0, end))
-                if scan_line(mut r, c, mut f, carry, true)? {
-                    return Ok(true)
-                }
-                list.clear(mut carry)
-                at = end + 1
-            }
-            let mut complete = n
-            while complete > at && buf[complete - 1] != b'\n' {
-                complete -= 1
-            }
-            if scan_complete(mut r, c, mut f, list.slice(buf, 0, complete), at)? {
-                return Ok(true)
-            }
-            at = complete
+        if scan_buffer(mut r, c, mut f, list.slice(buf, begin, n), mut carry, mode)? {
+            return Ok(true)
         }
-        while let Some(end) = list.find_byte(buf, at, n, b'\n') {
-            let part = list.slice(buf, at, end)
-            if list.is_empty(carry) {
-                if scan_line(mut r, c, mut f, part, true)? {
-                    return Ok(true)
-                }
-            } else {
-                list.append(mut carry, part)
-                if scan_line(mut r, c, mut f, carry, true)? {
-                    return Ok(true)
-                }
-                list.clear(mut carry)
-            }
-            at = end + 1
-        }
-        list.append(mut carry, list.slice(buf, at, n))
         offset += n
     }
     Ok(true)

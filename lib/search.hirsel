@@ -39,7 +39,7 @@ fn quote(mut out: String, pattern: String) {
     }
 }
 
-fn simple(pattern: String) -> bool {
+pub fn is_literal(pattern: String) -> bool {
     let mut at = 0u64
     while let Some((c, next)) = string.next_scalar(pattern, at) {
         if special(c) {
@@ -89,7 +89,7 @@ pub fn compile(patterns: List[String], options: Options) -> Result[Matcher, Stri
         && !options.word
         && !options.whole
         && !options.ignore_case
-        && (options.fixed || simple(patterns[0])) {
+        && (options.fixed || is_literal(patterns[0])) {
         return Ok(Matcher(engine: Literal(string.from(patterns[0])), blocks: true))
     }
     let blocks = list.len(patterns) == 1

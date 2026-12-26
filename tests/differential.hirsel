@@ -226,12 +226,38 @@ fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
     std.file.write(root, "invalid", b"hit\xff\n\xfehit") ?=> |_| "cannot write raw-byte fixture"
     compare(mut s, ["-n", "hit", clone(bytes_path)], "")?
     compare(mut s, ["--json", "hit", clone(bytes_path)], "")?
+    let rows = "\(name)/rows"
+    for token in ["ab", "aaa", "x.y", "αβ", "β", "0123456789abcdef", "0123456789abcdefg"] {
+        let mut lines = string.new()
+        for i in 0u64 .. 900 {
+            let width = i % 64
+            let gap = (width + 64 - string.byte_len(lines) % 64) % 64
+            string.push_fill(mut lines, '.', gap)
+            if i % 5 == 0 {
+                string.push(mut lines, "\n\n")
+            } else if i % 7 == 0 {
+                string.push(mut lines, "\(token)_\n")
+            } else {
+                string.push(mut lines, "\(token) \(token)\n")
+            }
+        }
+        string.push_fill(mut lines, 'z', 65600)
+        string.push(mut lines, " \(token) \nβ\(token)\n\(token)β\n\(token)")
+        write(root, "rows", lines)?
+        for flags in ["-Fn", "-Fc", "-Fvc", "-Fvn", "-Fwn", "-Fvwn", "-Fm77", "-Fwm88"] {
+            compare(mut s, [string.from(flags), string.from(token), clone(rows)], "")?
+        }
+    }
     let late = std.dir.create_dir_all(root, "late") ?=> |_| "cannot create binary fixture directory"
     let mut prefix = string.from("hit\n")
     string.push_repeat(mut prefix, "other\n", 10922)
-    for padding in [0u64, 1u64, 8192u64] {
+    for padding in [0u64, 1u64, 8192u64, 65536u64, 131072u64, 196608u64] {
         let mut data = string.from(prefix)
-        string.push_fill(mut data, 'x', padding)
+        if padding >= 65536 {
+            string.push_repeat(mut data, "x\n", padding / 2)
+        } else {
+            string.push_fill(mut data, 'x', padding)
+        }
         string.push(mut data, "\0hit\n")
         write(late, "input", data)?
         for flag in ["-n", "-c", "-I", "--json"] {
@@ -321,6 +347,10 @@ fn streams(mut s: Suite) -> Result[(), String] waits {
         65536u64,
         65537u64,
         131072u64,
+        262142u64,
+        262143u64,
+        262144u64,
+        262145u64,
         1048577u64,
     ] {
         let mut text = string.new()

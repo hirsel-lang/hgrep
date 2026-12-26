@@ -64,7 +64,8 @@ or path beginning with a dash, or pass the pattern with `-e`.
   and hidden names by default, and use local `.rgignore`, `.ignore`,
   `.gitignore` (in Git trees) and `.git/info/exclude`. A later `-g` takes
   precedence. Explicit file paths bypass these filters.
-* Input is read in 64 KiB blocks. A line crossing a block boundary is
+* Input is read in blocks of up to 256 KiB. Binary detection retains
+  64 KiB boundaries. A line crossing a block boundary is
   retained until its end. Memory depends on the longest line, matcher,
   output buffer, active directories and requested preceding context. The build gives the process a
   1 GiB logical allocation limit. The final unterminated line is searched.
