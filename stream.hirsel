@@ -125,7 +125,7 @@ fn scan_line(
     let mut cursor = hgrep.cursor()
     let mut hit = hgrep.next(mut r.matcher, line, mut cursor)
     if detailed(c) && (f.binary_at == None || c.report == Json) {
-        return record(mut r, c, mut f, raw, terminated, (hit != None) != c.invert)
+        return record(mut r, c, mut f, raw, terminated, hit, take cursor)
     }
     if (hit != None) == c.invert {
         return Ok(false)
@@ -304,9 +304,9 @@ fn scan_complete(
             return Error("missing line terminator in complete block")
         }
         if c.report == Lines {
-            let mut start = hit.start
-            while start > at && data[start - 1] != b'\n' {
-                start -= 1
+            let start = match list.rfind_byte(data, at, hit.start, b'\n') {
+                Some(mark) => mark + 1,
+                None => at,
             }
             if c.numbers {
                 f.number += list.count_byte(data, at, start, b'\n') + 1
@@ -377,9 +377,9 @@ fn scan_buffer(
             list.clear(mut carry)
             at = end + 1
         }
-        let mut complete = n
-        while complete > at && buf[complete - 1] != b'\n' {
-            complete -= 1
+        let complete = match list.rfind_byte(buf, at, n, b'\n') {
+            Some(mark) => mark + 1,
+            None => at,
         }
         let data = list.slice(buf, 0, complete)
         if mode == ShortLiteral && dense(c, data, at) {
@@ -421,6 +421,9 @@ fn scan(
     mut src: std.io.Input,
     mut buf: Bytes,
 ) -> Result[bool, String] waits {
+    if c.limit == Some(0) {
+        return Ok(true)
+    }
     let mut carry: Bytes = list.new()
     let mut offset = 0u64
     let mode = scan_mode(c, r.matcher)

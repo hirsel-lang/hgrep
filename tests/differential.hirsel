@@ -135,7 +135,7 @@ fn normalized_events(data: Bytes) -> Result[Bytes, String] {
 fn compare(mut s: Suite, words: List[String], text: String) -> Result[(), String] waits {
     let mut reference = execute(s, true, words, text)?
     let mut actual = execute(s, false, words, text)?
-    if !list.is_empty(words) && words[0] == "--json" {
+    if !list.is_empty(words) && words[0] == "--json" && !list.contains(words, "-m0") {
         reference.data = normalized_events(reference.data)?
         actual.data = normalized_events(actual.data)?
     }
@@ -223,7 +223,8 @@ fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
     compare(mut s, ["-q", "hit", "\(name)/missing", clone(a)], "")?
     compare(mut s, ["hit", ""], "")?
     let bytes_path = "\(name)/invalid"
-    std.file.write(root, "invalid", b"hit\xff\n\xfehit") ?=> |_| "cannot write raw-byte fixture"
+    std.file.write(root, "invalid", b"hit\xff\nhit\xffx\nhit\xffxy\n\xfehit")
+        ?=> |_| "cannot write raw-byte fixture"
     compare(mut s, ["-n", "hit", clone(bytes_path)], "")?
     compare(mut s, ["--json", "hit", clone(bytes_path)], "")?
     let rows = "\(name)/rows"
@@ -262,6 +263,31 @@ fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
         write(late, "input", data)?
         for flag in ["-n", "-c", "-I", "--json"] {
             compare(mut s, [string.from(flag), "hit", "\(name)/late"], "")?
+        }
+    }
+    Ok(())
+}
+
+fn limit_context(mut s: Suite) -> Result[(), String] waits {
+    let text = "hit hit\nhit\nhit\nhit\nhit\n0\n1\n2\n3\n4\n5\nhit\n"
+    let modes: List[
+        List[String],
+    ] = [["hit"], ["absent"], ["-v", "hit"], ["--json", "hit"], ["-o", "hit"]]
+    compare(mut s, ["--json", "-v", "-B3", "h|it"], text)?
+    compare(mut s, ["-vo", "-B3", "h|it"], text)?
+    for limit in ["", "-m0", "-m1", "-m2"] {
+        for before in [0u64, 1u64, 3u64] {
+            for after in [0u64, 1u64, 3u64] {
+                for mode in modes {
+                    let mut words = clone(mode)
+                    if limit != "" {
+                        list.push(mut words, string.from(limit))
+                    }
+                    list.push(mut words, "-B\(before)")
+                    list.push(mut words, "-A\(after)")
+                    compare(mut s, words, text)?
+                }
+            }
         }
     }
     Ok(())
@@ -337,6 +363,7 @@ fn streams(mut s: Suite) -> Result[(), String] waits {
         compare(mut s, words, sample)?
     }
     compare(mut s, ["--json", "."], "a\\b\n\"quote\"\n\tβ\nunterminated")?
+    limit_context(mut s)?
     for size in [
         65530u64,
         65531u64,

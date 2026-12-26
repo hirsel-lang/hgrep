@@ -2,6 +2,8 @@ type Saved {
     number: u64,
     offset: u64,
     data: Bytes,
+    first: Option[hgrep.Span],
+    cursor: hgrep.Cursor,
 }
 
 type Stats {
@@ -29,14 +31,29 @@ fn json_path(f: Source) -> String {
     "{\"text\":\(std.json.quote(f.label))}"
 }
 
-fn json_bytes(mut r: Runner, data: Bytes) {
-    if let Some(text) = string.view_utf8(data) {
+fn json_bytes(mut r: Runner, raw: Bytes, terminated: bool) {
+    if let Some(text) = string.view_utf8(raw) {
         append(mut r, "{\"text\":")
-        append(mut r, std.json.quote(text))
+        std.json.append_quoted(mut r.pending, text)
+        if terminated {
+            let _ = list.pop(mut r.pending)
+            append(mut r, "\\n\"")
+        }
         append(mut r, "}")
     } else {
         append(mut r, "{\"bytes\":\"")
-        string.append_base64_bytes(data, mut r.pending)
+        if terminated {
+            let n = list.len(raw)
+            let rest = n % 3
+            string.append_base64_bytes(list.slice(raw, 0, n - rest), mut r.pending)
+            let mut tail: Inline[u8, 3] = [b'\n'; 3]
+            for i in 0u64 .. rest {
+                tail[i] = raw[n - rest + i]
+            }
+            string.append_base64_bytes(list.slice(inline.as_list(tail), 0, rest + 1), mut r.pending)
+        } else {
+            string.append_base64_bytes(raw, mut r.pending)
+        }
         append(mut r, "\"}")
     }
 }
@@ -86,6 +103,8 @@ fn render(
     offset: u64,
     raw: Bytes,
     terminated: bool,
+    first: Option[hgrep.Span],
+    mut cursor: hgrep.Cursor,
     context: bool,
 ) -> Result[u64, String] waits {
     let json = c.report == Json
@@ -96,14 +115,7 @@ fn render(
             "match"
         }
         append(mut r, "{\"type\":\"\(kind)\",\"data\":{\"path\":\(json_path(f)),\"lines\":")
-        if terminated {
-            let mut data: Bytes = list.with_capacity(list.len(raw) + 1)
-            list.append(mut data, raw)
-            list.push(mut data, b'\n')
-            json_bytes(mut r, data)
-        } else {
-            json_bytes(mut r, raw)
-        }
+        json_bytes(mut r, raw, terminated)
         append(mut r, ",\"line_number\":\(number),\"absolute_offset\":\(offset),\"submatches\":[")
     }
     let mut hits = 0u64
@@ -119,8 +131,8 @@ fn render(
                 n
             },
         )
-        let mut cursor = hgrep.cursor()
-        while let Some(hit) = hgrep.next(mut r.matcher, line, mut cursor) {
+        let mut next_hit = first
+        while let Some(hit) = next_hit {
             if !terminated && hit.start == n {
                 break
             }
@@ -130,7 +142,7 @@ fn render(
                     append(mut r, ",")
                 }
                 append(mut r, "{\"match\":")
-                json_bytes(mut r, part)
+                json_bytes(mut r, part, false)
                 append(mut r, ",\"start\":\(hit.start),\"end\":\(hit.end)}")
                 if list.len(r.pending) >= BLOCK {
                     flush(mut r)?
@@ -139,6 +151,7 @@ fn render(
                 print_line(mut r, c, f, part, c.crlf, number, context)?
             }
             hits += 1
+            next_hit = hgrep.next(mut r.matcher, line, mut cursor)
         }
     }
     if json {
@@ -152,15 +165,30 @@ fn render(
     Ok(hits)
 }
 
-fn remember(mut f: Source, before: u64, raw: Bytes, offset: u64) {
-    let mut data: Bytes = list.with_capacity(list.len(raw))
-    list.append(mut data, raw)
-    let line = Saved(number: f.number, offset: offset, data: take data)
+fn remember(
+    mut f: Source,
+    before: u64,
+    raw: Bytes,
+    offset: u64,
+    first: Option[hgrep.Span],
+    take cursor: hgrep.Cursor,
+) {
     if list.len(f.ring) < before {
-        list.push(mut f.ring, take line)
+        let mut data: Bytes = list.with_capacity(list.len(raw))
+        list.append(mut data, raw)
+        list.push(
+            mut f.ring,
+            Saved(number: f.number, offset, data: take data, first, cursor: take cursor),
+        )
     } else {
-        f.ring[f.first] = take line
-        f.first = (f.first + 1) % before
+        let i = f.first
+        list.clear(mut f.ring[i].data)
+        list.append(mut f.ring[i].data, raw)
+        f.ring[i].number = f.number
+        f.ring[i].offset = offset
+        f.ring[i].first = first
+        f.ring[i].cursor = take cursor
+        f.first = (i + 1) % before
     }
 }
 
@@ -170,8 +198,10 @@ fn record(
     mut f: Source,
     raw: Bytes,
     terminated: bool,
-    selected: bool,
+    first: Option[hgrep.Span],
+    take cursor: hgrep.Cursor,
 ) -> Result[bool, String] waits {
+    let selected = (first != None) != c.invert
     let offset = f.consumed
     f.consumed += list.len(raw)
     if terminated {
@@ -183,7 +213,7 @@ fn record(
     }
     if !selected && f.trailing == 0 {
         if c.before > 0 {
-            remember(mut f, c.before, raw, offset)
+            remember(mut f, c.before, raw, offset, first, take cursor)
         }
         return Ok(false)
     }
@@ -206,20 +236,45 @@ fn record(
             )
         }
         for i in 0u64 .. n {
-            let prior = f.ring[(f.first + i) % n]
-            let _ = render(mut r, c, f, prior.number, prior.offset, prior.data, true, true)?
+            let index = (f.first + i) % n
+            let mut prior_cursor = replace(mut f.ring[index].cursor, hgrep.cursor())
+            let prior = f.ring[index]
+            let _ = render(
+                mut r,
+                c,
+                f,
+                prior.number,
+                prior.offset,
+                prior.data,
+                true,
+                prior.first,
+                mut prior_cursor,
+                true,
+            )?
         }
         list.clear(mut f.ring)
         f.first = 0
     }
-    let hits = render(mut r, c, f, f.number, offset, raw, terminated, !selected)?
+    let mut current = take cursor
+    let hits = render(
+        mut r,
+        c,
+        f,
+        f.number,
+        offset,
+        raw,
+        terminated,
+        first,
+        mut current,
+        !selected,
+    )?
     if selected {
         f.selected += 1
         f.hits += hits
     }
     if selected && !limited {
         f.trailing = c.after
-    } else {
+    } else if f.trailing > 0 {
         f.trailing -= 1
     }
     f.previous = f.number
