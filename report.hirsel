@@ -23,12 +23,18 @@ fn detailed(c: Config) -> bool {
     !c.quiet && (c.report == Json || (c.report == Lines && (c.before > 0 || c.after > 0)))
 }
 
-fn json_stats(s: Stats) -> String {
-    "{\"searches\":\(s.searches),\"searches_with_match\":\(s.files),\"bytes_searched\":\(s.searched),\"bytes_printed\":\(s.printed),\"matched_lines\":\(s.lines),\"matches\":\(s.hits)}"
+fn json_stats(mut out: Bytes, s: Stats) {
+    bytebuf.write(
+        mut out, "{\"searches\":\(s.searches),\"searches_with_match\":\(s.files),\"bytes_searched\":\(s.searched),\"bytes_printed\":\(s.printed),\"matched_lines\":\(s.lines),\"matches\":\(s.hits)}",
+    )
 }
 
-fn json_path(f: Source) -> String {
-    "{\"text\":\(std.json.quote(f.label))}"
+fn json_event(mut r: Runner, kind: String, quoted_path: String) {
+    append(mut r, "{\"type\":\"")
+    append(mut r, kind)
+    append(mut r, "\",\"data\":{\"path\":{\"text\":")
+    append(mut r, quoted_path)
+    append(mut r, "}")
 }
 
 fn json_bytes(mut r: Runner, raw: Bytes, terminated: bool) {
@@ -37,9 +43,10 @@ fn json_bytes(mut r: Runner, raw: Bytes, terminated: bool) {
         std.json.append_quoted(mut r.pending, text)
         if terminated {
             let _ = list.pop(mut r.pending)
-            append(mut r, "\\n\"")
+            append(mut r, "\\n\"}")
+        } else {
+            list.push(mut r.pending, b'}')
         }
-        append(mut r, "}")
     } else {
         append(mut r, "{\"bytes\":\"")
         if terminated {
@@ -80,19 +87,23 @@ fn json_end(mut r: Runner, f: Source) {
     r.totals.lines += f.selected
     r.totals.hits += f.hits
     if count > 0 {
-        let binary = match f.binary_at {
-            Some(n) => "\(n)",
-            None => "null"
+        json_event(mut r, "end", f.label)
+        append(mut r, ",\"binary_offset\":")
+        if let Some(n) = f.binary_at {
+            bytebuf.write(mut r.pending, "\(n)")
+        } else {
+            append(mut r, "null")
         }
-        append(
-            mut r, "{\"type\":\"end\",\"data\":{\"path\":\(json_path(f)),\"binary_offset\":\(binary),\"stats\":\(json_stats(stats))}}\n",
-        )
+        append(mut r, ",\"stats\":")
+        json_stats(mut r.pending, stats)
+        append(mut r, "}}\n")
     }
 }
 
 fn json_summary(mut r: Runner) {
-    let stats = json_stats(r.totals)
-    append(mut r, "{\"type\":\"summary\",\"data\":{\"stats\":\(stats)}}\n")
+    append(mut r, "{\"type\":\"summary\",\"data\":{\"stats\":")
+    json_stats(mut r.pending, r.totals)
+    append(mut r, "}}\n")
 }
 
 fn render(
@@ -114,9 +125,13 @@ fn render(
         } else {
             "match"
         }
-        append(mut r, "{\"type\":\"\(kind)\",\"data\":{\"path\":\(json_path(f)),\"lines\":")
+        json_event(mut r, kind, f.label)
+        append(mut r, ",\"lines\":")
         json_bytes(mut r, raw, terminated)
-        append(mut r, ",\"line_number\":\(number),\"absolute_offset\":\(offset),\"submatches\":[")
+        bytebuf.write(
+            mut r
+                .pending, ",\"line_number\":\(number),\"absolute_offset\":\(offset),\"submatches\":[",
+        )
     }
     let mut hits = 0u64
     if (json || c.only) && context == c.invert {
@@ -143,7 +158,7 @@ fn render(
                 }
                 append(mut r, "{\"match\":")
                 json_bytes(mut r, part, false)
-                append(mut r, ",\"start\":\(hit.start),\"end\":\(hit.end)}")
+                bytebuf.write(mut r.pending, ",\"start\":\(hit.start),\"end\":\(hit.end)}")
                 if list.len(r.pending) >= BLOCK {
                     flush(mut r)?
                 }
@@ -221,8 +236,9 @@ fn record(
         let n = list.len(f.ring)
         if c.report == Json {
             if f.selected == 0 {
-                let path = json_path(f)
-                append(mut r, "{\"type\":\"begin\",\"data\":{\"path\":\(path)}}\n")
+                f.label = std.json.quote(f.label)
+                json_event(mut r, "begin", f.label)
+                append(mut r, "}}\n")
             }
         } else if (f.previous == 0 && r.success)
             || (f.previous > 0 && f.number - n > f.previous + 1) {
