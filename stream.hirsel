@@ -1,0 +1,251 @@
+const BLOCK: u64 = 65536
+
+type Runner {
+    matcher: hgrep.Matcher,
+    output: Stdout,
+    err: Stderr,
+    pending: Bytes,
+    success: bool,
+    failed: bool,
+    broken: bool,
+}
+
+type Source {
+    label: String,
+    prefix: bool,
+    explicit: bool,
+    binary_at: Option[u64],
+    number: u64,
+    selected: u64,
+    hits: u64,
+}
+
+fn flush(mut r: Runner) -> Result[(), String] waits {
+    if !list.is_empty(r.pending) {
+        if let Error(_) = stdout.write_bytes(r.output, r.pending) {
+            r.broken = true
+            return Error("cannot write to stdout")
+        }
+        list.clear(mut r.pending)
+    }
+    Ok(())
+}
+
+fn append(mut r: Runner, s: String) {
+    list.append(mut r.pending, string.as_bytes(s))
+}
+
+fn path_prefix(mut r: Runner, c: Config, f: Source) {
+    if f.prefix {
+        append(mut r, f.label)
+        list.push(
+            mut r.pending,
+            if c.null_path {
+                0u8
+            } else {
+                b':'
+            },
+        )
+    }
+}
+
+fn print_path(mut r: Runner, c: Config, path: String) {
+    append(mut r, path)
+    list.push(
+        mut r.pending,
+        if c.null_path {
+            0u8
+        } else {
+            b'\n'
+        },
+    )
+}
+
+fn print_line(
+    mut r: Runner,
+    c: Config,
+    f: Source,
+    data: Bytes,
+    add_cr: bool,
+) -> Result[(), String] waits {
+    path_prefix(mut r, c, f)
+    if c.numbers {
+        append(mut r, "\(f.number):")
+    }
+    list.append(mut r.pending, data)
+    if add_cr {
+        list.push(mut r.pending, b'\r')
+    }
+    list.push(mut r.pending, b'\n')
+    if list.len(r.pending) >= BLOCK {
+        flush(mut r)?
+    }
+    Ok(())
+}
+
+fn scan_line(
+    mut r: Runner,
+    c: Config,
+    mut f: Source,
+    raw: Bytes,
+    terminated: bool,
+) -> Result[bool, String] waits {
+    f.number += 1
+    let n = list.len(raw)
+    let trim = c.crlf && n > 0 && raw[n - 1] == b'\r'
+    let line = list.slice(
+        raw,
+        0,
+        if trim {
+            n - 1
+        } else {
+            n
+        },
+    )
+    let mut cursor = hgrep.cursor()
+    let mut hit = hgrep.next(mut r.matcher, line, mut cursor)
+    if (hit != None) == c.invert {
+        return Ok(false)
+    }
+    f.selected += 1
+    if c.quiet || c.report == Paths || c.report == Missing {
+        return Ok(true)
+    }
+    if c.report == Lines {
+        if let Some(at) = f.binary_at {
+            if f.prefix {
+                append(mut r, f.label)
+                append(mut r, ": ")
+            }
+            append(mut r, "binary file matches (found \"\\0\" byte around offset \(at))\n")
+            return Ok(true)
+        }
+    }
+    if (c.only || c.report == Matches) && !c.invert {
+        while let Some(span) = hit {
+            f.hits += 1
+            if c.report == Lines {
+                print_line(mut r, c, f, list.slice(line, span.start, span.end), c.crlf)?
+            }
+            hit = hgrep.next(mut r.matcher, line, mut cursor)
+        }
+    } else {
+        f.hits += 1
+        if c.report == Lines {
+            print_line(mut r, c, f, raw, c.crlf && !terminated)?
+        }
+    }
+    Ok(c.limit == Some(f.selected))
+}
+
+fn read_block(mut src: std.io.Input, mut buf: Bytes) -> Result[u64, String] waits {
+    list.clear(mut buf)
+    match src {
+        File(mut file) => Ok(std.file.read_into(mut file, mut buf) ?=> |_| "cannot read file"),
+        Stdin(input) => Ok(stdin.read(input, mut buf, Never) ?=> |_| "cannot read stdin"),
+    }
+}
+
+fn scan(
+    mut r: Runner,
+    c: Config,
+    mut f: Source,
+    mut src: std.io.Input,
+    mut buf: Bytes,
+) -> Result[bool, String] waits {
+    let mut carry: Bytes = list.new()
+    let mut offset = 0u64
+    loop {
+        let n = read_block(mut src, mut buf)?
+        if n == 0 {
+            if !list.is_empty(carry) {
+                let _ = scan_line(mut r, c, mut f, carry, false)?
+            }
+            break
+        }
+        if !c.text {
+            let mut start = 0u64
+            while let Some(zero) = list.find_byte(buf, start, n, 0) {
+                if !f.explicit && !c.binary {
+                    return Ok(false)
+                }
+                if f.binary_at == None {
+                    f.binary_at = Some(offset + zero)
+                }
+                buf[zero] = b'\n'
+                start = zero + 1
+            }
+        }
+        let mut at = 0u64
+        while let Some(end) = list.find_byte(buf, at, n, b'\n') {
+            let part = list.slice(buf, at, end)
+            if list.is_empty(carry) {
+                if scan_line(mut r, c, mut f, part, true)? {
+                    return Ok(true)
+                }
+            } else {
+                list.append(mut carry, part)
+                if scan_line(mut r, c, mut f, carry, true)? {
+                    return Ok(true)
+                }
+                list.clear(mut carry)
+            }
+            at = end + 1
+        }
+        list.append(mut carry, list.slice(buf, at, n))
+        offset += n
+    }
+    Ok(true)
+}
+
+fn search_input(
+    mut r: Runner,
+    c: Config,
+    label: String,
+    explicit: bool,
+    take src: std.io.Input,
+    mut buf: Bytes,
+) -> Result[(), String] waits {
+    let prefix = match c.names {
+        Some(flag) => flag,
+        None => !explicit || list.len(c.paths) > 1,
+    }
+    let mut f = Source(
+        label: string.from(label),
+        prefix: prefix,
+        explicit: explicit,
+        binary_at: None,
+        number: 0,
+        selected: 0,
+        hits: 0,
+    )
+    let mut input = take src
+    if !scan(mut r, c, mut f, mut input, mut buf)? {
+        return Ok(())
+    }
+    let selected = if c.report == Missing {
+        f.selected == 0
+    } else {
+        f.selected > 0
+    }
+    if selected {
+        r.success = true
+    }
+    if c.quiet {
+        return Ok(())
+    }
+    match c.report {
+        Count | Matches => if selected || c.include_zero {
+            path_prefix(mut r, c, f)
+            append(mut r, "\(f.hits)\n")
+        },
+        Paths | Missing => if selected {
+            print_path(mut r, c, label)
+        },
+        _ => {},
+    }
+    if list.len(r.pending) >= BLOCK {
+        flush(mut r)?
+    }
+    Ok(())
+}

@@ -1,0 +1,304 @@
+type Override {
+    pattern: glob.Glob,
+    basename: bool,
+    exclude: bool,
+}
+
+type Filters {
+    rules: List[Override],
+    positive: bool,
+}
+
+fn filters(globs: List[String]) -> Result[Filters, String] {
+    let mut result = Filters(rules: list.new(), positive: false)
+    let mut opts = glob.default_options()
+    opts.literal_separator = true
+    for g in globs {
+        let exclude = string.starts_with(g, "!")
+        let start = if exclude {
+            1u64
+        } else {
+            0u64
+        }
+        let pat = string.slice(g, start, string.byte_len(g))
+        let anchored = string.starts_with(pat, "/")
+        let body = string.slice(
+            pat,
+            if anchored {
+                1u64
+            } else {
+                0u64
+            },
+            string.byte_len(pat),
+        )
+        let compiled = glob.compile_with(body, opts) ?=> |_| "invalid glob: \(g)"
+        if !exclude {
+            result.positive = true
+        }
+        list.push(
+            mut result.rules,
+            Override(
+                pattern: take compiled,
+                basename: !string.contains(pat, "/"),
+                exclude: exclude,
+            ),
+        )
+    }
+    Ok(take result)
+}
+
+type Layer {
+    prefix: String,
+    git: bool,
+    files: List[(u64, glob.gitignore.Gitignore)],
+}
+
+fn child(base: String, name: String) -> String {
+    if base == "" {
+        string.from(name)
+    } else if string.ends_with(base, "/") {
+        "\(base)\(name)"
+    } else {
+        "\(base)/\(name)"
+    }
+}
+
+fn load_rules(root: Dir, mut layer: Layer, name: String, rank: u64) waits {
+    let mut text = string.new()
+    if let Ok(
+        (),
+    ) = std.file.read_string_bounded(root, mut text, child(layer.prefix, name), 4194304) {
+        if let Ok(take rules) = glob.gitignore.parse(text) {
+            list.push(mut layer.files, (rank, take rules))
+        }
+    }
+}
+
+fn descend(root: Dir, mut layers: List[Layer], path: String, require_git: bool) waits {
+    let n = list.len(layers)
+    let active = !require_git || (n > 0 && layers[n - 1].git)
+    let repo = result.is_ok(std.dir.stat(root, child(path, ".git")))
+    let mut layer = Layer(
+        prefix: if path == "" {
+            ""
+        } else {
+            "\(path)/"
+        },
+        git: active || repo,
+        files: list.new(),
+    )
+    if repo {
+        load_rules(root, mut layer, ".git/info/exclude", 1)
+    }
+    if layer.git {
+        load_rules(root, mut layer, ".gitignore", 2)
+    }
+    load_rules(root, mut layer, ".ignore", 3)
+    load_rules(root, mut layer, ".rgignore", 4)
+    list.push(mut layers, take layer)
+}
+
+fn included(
+    c: Config,
+    filters: Filters,
+    layers: List[Layer],
+    path: String,
+    display: String,
+    dir: bool,
+) -> bool {
+    let name = std.path.name(path)
+    let mut i = list.len(filters.rules)
+    while i > 0 {
+        i -= 1
+        let rule = filters.rules[i]
+        let matched = if rule.basename {
+            glob.is_match(rule.pattern, name)
+        } else if let Some(rest) = string.strip_prefix(display, "./") {
+            glob.is_match(rule.pattern, rest)
+        } else {
+            glob.is_match(rule.pattern, display)
+        }
+        if matched {
+            return !rule.exclude
+        }
+    }
+    if filters.positive && !dir {
+        return false
+    }
+    let mut rank = 0u64
+    let mut keep = false
+    for layer in layers {
+        for (priority, rules) in layer.files {
+            if priority < rank {
+                continue
+            }
+            let relative = string.slice(path, string.byte_len(layer.prefix), string.byte_len(path))
+            let verdict = glob.gitignore.matched(rules, relative, dir)
+            if !glob.gitignore.is_match_none(verdict) {
+                rank = priority
+                keep = glob.gitignore.is_match_whitelisted(verdict)
+            }
+        }
+    }
+    if rank != 0 {
+        return keep
+    }
+    c.hidden || !string.starts_with(name, ".")
+}
+
+fn file_error(mut r: Runner, c: Config, label: String, message: String) waits {
+    r.failed = true
+    if !c.no_messages {
+        let _ = stderr.write_line(r.err, "hgrep: \(label): \(message)")
+    }
+}
+
+fn visit_file(
+    mut r: Runner,
+    c: Config,
+    root: Dir,
+    path: String,
+    label: String,
+    explicit: bool,
+    mut buf: Bytes,
+) waits {
+    if c.report == Files {
+        r.success = true
+        if !c.quiet {
+            print_path(mut r, c, label)
+        }
+        if list.len(r.pending) >= BLOCK {
+            if let Error(msg) = flush(mut r) {
+                file_error(mut r, c, label, msg)
+            }
+        }
+        return
+    }
+    let Ok(take file) = std.file.open(root, path, Read) else {
+        file_error(mut r, c, label, "cannot open file")
+        return
+    }
+    if let Error(msg) = search_input(mut r, c, label, explicit, File(take file), mut buf) {
+        file_error(mut r, c, label, msg)
+    }
+}
+
+fn stopped(r: Runner, c: Config) -> bool {
+    r.broken || (r.success && c.quiet)
+}
+
+fn visit_dir(
+    mut r: Runner,
+    c: Config,
+    root: Dir,
+    path: String,
+    label: String,
+    filters: Filters,
+    mut buf: Bytes,
+) waits {
+    let mut layers: List[Layer] = list.new()
+    if c.ignore {
+        let mut at = 0u64
+        while let Some(end) = string.find(path, at, "/") {
+            descend(root, mut layers, string.slice(path, 0, end), c.require_git)
+            at = end + 1
+        }
+        descend(root, mut layers, path, c.require_git)
+    }
+    let mut walk = std.dir.walk(
+        root,
+        if path == "" {
+            None
+        } else {
+            Some(string.from(path))
+        },
+    )
+    let start = if path == "" {
+        0u64
+    } else {
+        string.byte_len(path) + 1
+    }
+    while !stopped(r, c) {
+        let entry = match std.dir.next(mut walk) {
+            Ok(Some(take item)) => take item,
+            Ok(None) => break,
+            Error(e) => {
+                file_error(mut r, c, e.path, "cannot read directory")
+                continue
+            },
+        }
+        let dir = match entry.kind {
+            Directory => true,
+            File => false,
+            _ => continue
+        }
+        while !list.is_empty(layers)
+            && !string.starts_with(entry.name, layers[list.len(layers) - 1].prefix) {
+            let _ = list.pop(mut layers)
+        }
+        let show = child(label, string.slice(entry.name, start, string.byte_len(entry.name)))
+        if !included(c, filters, layers, entry.name, show, dir) {
+            if dir {
+                std.dir.skip(mut walk)
+            }
+        } else if dir {
+            if c.ignore {
+                descend(root, mut layers, entry.name, c.require_git)
+            }
+        } else {
+            visit_file(mut r, c, root, entry.name, show, false, mut buf)
+        }
+    }
+}
+
+fn resolve(root: Dir, label: String) -> Result[String, String] waits {
+    let mut parts: List[String] = list.new()
+    if !string.starts_with(label, "/") {
+        let cwd = std.dir.cwd_relative(root) ?=> |_| "cannot locate working directory"
+        for component in cwd {
+            let Some(name) = std.dir.name_text(component) else {
+                return Error("non-UTF-8 directory")
+            }
+            list.push(mut parts, string.from(name))
+        }
+    }
+    let mut at = 0u64
+    while let Some((part, next)) = string.next_split(label, at, "/") {
+        if part == ".." {
+            if list.is_empty(parts) {
+                return Error("path escapes directory grant")
+            }
+            let _ = list.pop(mut parts)
+        } else if part != "." && part != "" {
+            list.push(mut parts, string.from(part))
+        }
+        at = next
+    }
+    let mut path = string.new()
+    for part in parts {
+        std.path.join(mut path, part) ?=> |_| "invalid path"
+    }
+    Ok(take path)
+}
+
+fn visit(
+    mut r: Runner,
+    c: Config,
+    root: Dir,
+    label: String,
+    filters: Filters,
+    mut buf: Bytes,
+) -> Result[(), String] waits {
+    let path = resolve(root, label)?
+    if path == "" {
+        visit_dir(mut r, c, root, path, label, filters, mut buf)
+        return Ok(())
+    }
+    let stat = std.dir.stat(root, path) ?=> |_| "cannot access path"
+    match stat.kind {
+        Directory => visit_dir(mut r, c, root, path, label, filters, mut buf),
+        File => visit_file(mut r, c, root, path, label, true, mut buf),
+        _ => return Error("expected a regular file or directory"),
+    }
+    Ok(())
+}

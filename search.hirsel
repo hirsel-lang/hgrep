@@ -1,0 +1,149 @@
+pub type Options: key {
+    fixed: bool,
+    ignore_case: bool,
+    word: bool,
+    whole: bool,
+}
+
+pub fn defaults() -> Options {
+    Options(fixed: false, ignore_case: false, word: false, whole: false)
+}
+
+type Engine = Literal(String) | Pattern(regex.Regex, regex.Cache)
+
+pub opaque type Matcher {
+    engine: Engine,
+}
+
+pub type Span: key {
+    start: u64,
+    end: u64,
+}
+
+fn special(c: char) -> bool {
+    match c {
+        '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' => true,
+        _ => false,
+    }
+}
+
+fn quote(mut out: String, pattern: String) {
+    let mut at = 0u64
+    while let Some((c, next)) = string.next_scalar(pattern, at) {
+        if special(c) {
+            string.push_char(mut out, '\\')
+        }
+        string.push_char(mut out, c)
+        at = next
+    }
+}
+
+fn simple(pattern: String) -> bool {
+    let mut at = 0u64
+    while let Some((c, next)) = string.next_scalar(pattern, at) {
+        if special(c) {
+            return false
+        }
+        at = next
+    }
+    true
+}
+
+pub fn compile(patterns: List[String], options: Options) -> Result[Matcher, String] {
+    if list.is_empty(patterns) {
+        return Error("missing pattern")
+    }
+    for p in patterns {
+        if string.contains(p, "\n") {
+            return Error("a pattern may not contain a line break")
+        }
+    }
+    if list.len(patterns) == 1
+        && !options.word
+        && !options.whole
+        && !options.ignore_case
+        && (options.fixed || simple(patterns[0])) {
+        return Ok(Matcher(engine: Literal(string.from(patterns[0]))))
+    }
+    let mut source = string.new()
+    if options.whole {
+        string.push(mut source, "\\A(?:")
+    } else if options.word {
+        string.push(mut source, "\\b{start-half}(?:")
+    }
+    for i in 0u64 .. list.len(patterns) {
+        if i > 0 {
+            string.push(mut source, "|")
+        }
+        if list.len(patterns) > 1 {
+            string.push(mut source, "(?:")
+        }
+        if options.fixed {
+            quote(mut source, patterns[i])
+        } else {
+            string.push(mut source, patterns[i])
+        }
+        if list.len(patterns) > 1 {
+            string.push(mut source, ")")
+        }
+    }
+    if options.whole {
+        string.push(mut source, ")\\z")
+    } else if options.word {
+        string.push(mut source, ")\\b{end-half}")
+    }
+    let flags = regex.Options(
+        syntax: Perl,
+        longest: false,
+        ignore_case: options.ignore_case,
+        newline: false,
+    )
+    match regex.new_with(source, flags) {
+        Ok(take re) => {
+            let cache = regex.cache(re)
+            Ok(Matcher(engine: Pattern(take re, take cache)))
+        },
+        Error(Syntax(e)) => Error("invalid regex at byte \(e.at): \(source)"),
+        Error(TooBig(_)) => Error("regular expression too large"),
+    }
+}
+
+pub fn find(mut m: Matcher, line: Bytes, at: u64) -> Option[Span] {
+    if at > list.len(line) {
+        return None
+    }
+    match m.engine {
+        Literal(lit) => match list.find_bytes(line, at, string.as_bytes(lit)) {
+            Some(start) => Some(Span(start: start, end: start + string.byte_len(lit))),
+            None => None,
+        },
+        Pattern(re, mut cache) => match regex.find_bytes(re, mut cache, line, at) {
+            Some(hit) => Some(Span(start: hit.start, end: hit.end)),
+            None => None,
+        },
+    }
+}
+
+pub opaque type Cursor {
+    at: u64,
+    previous_end: Option[u64],
+}
+
+pub fn cursor() -> Cursor {
+    Cursor(at: 0, previous_end: None)
+}
+
+pub fn next(mut m: Matcher, line: Bytes, mut c: Cursor) -> Option[Span] {
+    while let Some(hit) = find(mut m, line, c.at) {
+        c.at = hit.end
+        if hit.start == hit.end {
+            c.at += 1
+            if c.previous_end == Some(hit.end) {
+                continue
+            }
+        }
+        c.previous_end = Some(hit.end)
+        return Some(hit)
+    }
+    None
+}

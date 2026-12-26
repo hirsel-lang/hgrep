@@ -1,0 +1,85 @@
+# hgrep
+
+Search files and standard input with a native Hirsel executable. The
+`hirsel.ai/hgrep` library compiles line matchers and returns byte spans.
+The command uses the same matcher, a directory walker and buffered I/O.
+Search runs in process without a shell or external search program.
+
+## Build and run
+
+Use a current Hirsel toolchain with the 0.6 package format. The lockfile
+pins [regex](https://github.com/hirsel-lang/regex) and
+[glob](https://github.com/hirsel-lang/glob) by Git revision.
+
+```sh
+mkdir -p target
+hirsel build . --release --grant Stdin --grant Stdout --grant Stderr --dir / -o target/hgrep
+target/hgrep -n 'fn [a-z_]+\(' .
+target/hgrep -Fiw error logs/
+target/hgrep -g '*.rs' -g '!vendor/**' -l TODO .
+printf 'a\nabc\n' | target/hgrep -x a
+hirsel test . --all
+```
+
+`make build` uses that command. The directory grant covers the whole
+filesystem so absolute paths, relative paths and parent directories work.
+The command only opens input files for reading. For a narrower grant use
+`make build ROOT=.` and supply paths relative to the launch directory.
+Absolute paths are interpreted from the granted root.
+
+## Searching
+
+Run `hgrep --help` for the option list. With no path, hgrep reads a pipe
+or redirected input, and searches the current directory when stdin is a
+terminal. Pass `-` for stdin among other paths. Use `--` before a pattern
+or path beginning with a dash, or pass the pattern with `-e`.
+
+* Patterns are Unicode regular expressions. `-F` selects literal search.
+  Use `-i` to fold case, `-w` to exclude adjacent word characters, `-x`
+  for whole lines, `-v` to invert selection and repeated `-e` for alternatives.
+* Output follows the uncolored, line-oriented conventions of ripgrep.
+  `-n` adds line numbers. Multiple inputs and directory searches get path
+  prefixes unless `-I` or `--no-filename` is set. `-H` forces prefixes.
+  `-h` shows help. `-m` limits selected lines per file, `-o` prints individual
+  matches and `-c` counts lines (`-co` counts matches). `-l` lists matching
+  paths and `-q` stops on success. Exit statuses are 0 for a selection,
+  1 for no selection and 2 for errors. A quiet match takes priority over
+  an earlier file error.
+* Directory searches walk sorted siblings depth first, skip symbolic links
+  and hidden names by default, and use local `.rgignore`, `.ignore`,
+  `.gitignore` (in Git trees) and `.git/info/exclude`. A later `-g` takes
+  precedence. Explicit file paths bypass these filters.
+* Input is read in 64 KiB blocks. A line crossing a block boundary is
+  retained until its end. Memory depends on the longest line, matcher,
+  output buffer and active directories. The build gives the process a
+  1 GiB logical allocation limit. The final unterminated line is searched.
+  LF is the default separator, so CR stays in the line unless `--crlf` is set.
+* NUL bytes normally stop recursive search of a file. Explicit inputs and
+  `--binary` use NUL as a separator and report binary matches. Earlier
+  blocks may already have printed. `-a` treats the original bytes as text.
+
+## Library
+
+```hirsel
+let mut opts = hgrep.defaults()
+opts.ignore_case = true
+let mut matcher = hgrep.compile(["warning", "error"], opts)?
+let line = string.as_bytes("Warning: disk error")
+let mut pos = hgrep.cursor()
+while let Some(span) = hgrep.next(mut matcher, line, mut pos) {
+    let matched = list.slice(line, span.start, span.end)
+}
+```
+
+Each span is half-open. Start a new cursor for each line. Empty matches
+advance one byte. `hgrep.find(mut matcher, line, offset)` performs a
+single search from a byte offset. Callers supply the line without its
+terminator.
+
+## Scope
+
+This is a subset of the ripgrep and bgrep interfaces. It is single-threaded
+and does not implement terminal styling, PCRE, multiline search, compressed
+files, replacements, file types, context or JSON. Paths must be UTF-8.
+Ignore files must be readable UTF-8 of at most 4 MiB. Malformed or unreadable
+ignore files are skipped. Global Git excludes and configuration are not read.

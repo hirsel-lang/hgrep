@@ -1,0 +1,89 @@
+fn compiled(patterns: List[String], options: Options) -> Matcher {
+    match compile(patterns, options) {
+        Ok(take m) => take m,
+        Error(msg) => fail("unexpected compile error: \(msg)"),
+    }
+}
+
+@test
+fn literal_offsets_match_naive_search() {
+    let needles: List[String] = ["", "a", "ab", "aa", "a.b", "[", "β", "aaβ", "^a+$"]
+    let mut options = defaults()
+    options.fixed = true
+    for needle in needles {
+        let mut m = compiled([string.from(needle)], options)
+        let size = string.byte_len(needle)
+        for mask in 0u64 .. 128 {
+            let mut s = string.new()
+            for bit in 0u64 .. 7 {
+                string.push(
+                    mut s,
+                    if (mask >> bit) & 1 == 0 {
+                        "a"
+                    } else {
+                        "b"
+                    },
+                )
+            }
+            string.push(mut s, "aaβa.b[^a+$")
+            let data = string.as_bytes(s)
+            for at in 0u64 .. list.len(data) + 2 {
+                let mut expected: Option[Span] = None
+                let mut i = at
+                while i + size <= list.len(data) {
+                    if list.compare_bytes(list.slice(data, i, i + size), string.as_bytes(needle))
+                        == Equal {
+                        expected = Some(Span(start: i, end: i + size))
+                        break
+                    }
+                    i += 1
+                }
+                assert(find(mut m, data, at) == expected)
+            }
+        }
+    }
+}
+
+@test
+fn cursor_terminates_and_skips_adjacent_empty_matches() {
+    let cases: List[
+        (String, String, List[(u64, u64)]),
+    ] = [
+        ("", "", [(0, 0)]),
+        ("", "é", [(0, 0), (1, 1), (2, 2)]),
+        ("a*", "aaXaa", [(0, 2), (3, 5)]),
+        ("^|$", "ab", [(0, 0), (2, 2)]),
+        ("β+", "Aββ Bβ", [(1, 5), (7, 9)]),
+    ]
+    for (pattern, s, wanted) in cases {
+        let mut m = compiled([string.from(pattern)], defaults())
+        let mut c = cursor()
+        for (start, end) in wanted {
+            assert(next(mut m, string.as_bytes(s), mut c) == Some(Span(start: start, end: end)))
+        }
+        assert(next(mut m, string.as_bytes(s), mut c) == None)
+    }
+}
+
+@test
+fn alternatives_word_edges_and_unicode_case() {
+    let mut options = defaults()
+    options.ignore_case = true
+    options.word = true
+    let mut m = compiled(["foo", "β+", "\\+"], options)
+    let yes: List[String] = ["FOO", "(foo)", "Ββ", " + ", "no,foo"]
+    let no: List[String] = ["foobar", "my_foo", "fooβ", "x+", "β7"]
+    for s in yes {
+        assert(find(mut m, string.as_bytes(s), 0) != None)
+    }
+    for s in no {
+        assert(find(mut m, string.as_bytes(s), 0) == None)
+    }
+    options.whole = true
+    options.fixed = true
+    let mut exact = compiled(["a.*", "[x]"], options)
+    assert(find(mut exact, string.as_bytes("A.*"), 0) != None)
+    assert(find(mut exact, string.as_bytes("aaa"), 0) == None)
+    assert(find(mut exact, string.as_bytes("a.*x"), 0) == None)
+    assert(!result.is_ok(compile(["["], defaults())))
+}
