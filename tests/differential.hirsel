@@ -1,0 +1,276 @@
+type Suite {
+    host: HostExec,
+    tasks: Tasks,
+    clock: Clock,
+    out: Stdout,
+    passed: u64,
+    failed: u64,
+}
+
+type Output {
+    status: u8,
+    data: Bytes,
+    diagnostic: bool,
+}
+
+fn receive(take pipe: ReadHalf, take until: Until) -> Result[Bytes, String] waits {
+    let mut input = take pipe
+    let mut data: Bytes = list.new()
+    loop {
+        if list.len(data) > 8388608 {
+            return Error("unexpected output over 8 MiB")
+        }
+        list.reserve(mut data, 65536)
+        let n = core.host.recv_bounded(mut input, mut data, 65536, until) ?=> |_| "cannot read pipe"
+        if n == 0 {
+            return Ok(take data)
+        }
+    }
+}
+
+fn feed(take pipe: WriteHalf, text: String, until: Until) waits {
+    let mut w = take pipe
+    let _ = std.net.send_all(mut w, string.as_bytes(text), b"", until)
+}
+
+fn execute(
+    s: Suite,
+    reference: bool,
+    words: List[String],
+    text: String,
+) -> Result[Output, String] waits {
+    let mut argv: List[Bytes] = list.new()
+    if reference {
+        list.push(mut argv, string.into_bytes("--sort=path"))
+        list.push(mut argv, string.into_bytes("--no-config"))
+    }
+    for word in words {
+        list.push(mut argv, string.into_bytes(string.from(word)))
+    }
+    let command = HostCommand(
+        args: take argv,
+        inherit_env: true,
+        set: [],
+        remove: [],
+        cwd: "",
+        stdin: Pipe,
+        stdout: Pipe,
+        stderr: Pipe,
+        foreground: false,
+    )
+    let until: Until = At(s.clock, core.host.mono_ns(s.clock) + 10000000000)
+    let child = if reference {
+        exec.host_search(s.host, "rg", command)
+    } else {
+        exec.host_path(s.host, "./target/hgrep", command)
+    }
+        ?=> |_| "cannot start rg or ./target/hgrep"
+    let Spawned(take proc, Some(take input), Some(take output), Some(take err)) = take child else {
+        return Error("child process missing pipes")
+    }
+    let mut running = take proc
+    let reader = task.spawn(s.tasks, bytes 33554432, take output, until, receive)
+    let errors = task.spawn(s.tasks, bytes 33554432, take err, until, receive)
+    feed(take input, text, until)
+    let status = exec.wait(mut running, until) ?=> |_| "child did not finish in ten seconds"
+    let Exited(code) = status else {
+        return Error("child terminated by signal")
+    }
+    let Ok(Ok(take data)) = task.join(take reader) else {
+        return Error("stdout capture failed")
+    }
+    let Ok(Ok(take diag)) = task.join(take errors) else {
+        return Error("stderr capture failed")
+    }
+    Ok(Output(status: code, data: take data, diagnostic: !list.is_empty(diag)))
+}
+
+fn compare(mut s: Suite, words: List[String], text: String) -> Result[(), String] waits {
+    let reference = execute(s, true, words, text)?
+    let actual = execute(s, false, words, text)?
+    if actual.status != reference.status
+        || actual.diagnostic != reference.diagnostic
+        || list.compare_bytes(actual.data, reference.data) != Equal {
+        s.failed += 1
+        let mut command = string.new()
+        string.join(mut command, words, " ")
+        let mut offset = 0u64
+        while offset < list.len(actual.data)
+            && offset < list.len(reference.data)
+            && actual.data[offset] == reference.data[offset] {
+            offset += 1
+        }
+        let _ = stdout.write_line(
+            s
+                .out, "FAIL \(command) at byte \(offset) (status/size/stderr: hgrep \(actual.status)/\(list.len(actual.data))/\(actual.diagnostic), rg \(reference.status)/\(list.len(reference.data))/\(reference.diagnostic))",
+        )
+    } else {
+        s.passed += 1
+    }
+    Ok(())
+}
+
+fn write(root: Dir, path: String, text: String) -> Result[(), String] waits {
+    std.file.write(root, path, string.as_bytes(text)) ?=> |_| "cannot write \(path)"
+    Ok(())
+}
+
+fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
+    let _ = std.dir.create_dir_all(root, ".git/info") ?=> |_| "cannot create Git fixture"
+    let _ = std.dir.create_dir_all(root, "src/nested") ?=> |_| "cannot create tree"
+    write(root, ".git/info/exclude", "tmp.*\n")?
+    write(root, ".gitignore", "*.log\nskip.rs\n!keep.log\n")?
+    write(root, ".ignore", "skip.txt\n")?
+    write(root, "src/.rgignore", "nested/exclude.rs\n")?
+    for path in [
+        "a.txt",
+        "skip.txt",
+        "skip.rs",
+        "tmp.rs",
+        ".hidden.rs",
+        "debug.log",
+        "keep.log",
+        "src/b.rs",
+        "src/nested/c.rs",
+        "src/nested/exclude.rs",
+    ] {
+        write(root, path, "before\nhit here\nHIT too\nlast")?
+    }
+    write(root, "binary", "pre\0hit\npost\n")?
+    let cases: List[
+        List[String],
+    ] = [
+        ["-n", "hit"],
+        ["-g", "*.rs", "hit"],
+        ["-g", "!*.txt", "hit"],
+        ["-l", "-i", "hit"],
+        ["--hidden", "hit"],
+        ["--no-ignore", "hit"],
+        ["-uuu", "hit"],
+        ["-auu", "hit"],
+        ["--files"],
+        ["--files-without-match", "absent"],
+        ["-c", "--include-zero", "none"],
+    ]
+    for words in cases {
+        let mut argv = clone(words)
+        list.push(mut argv, string.from(name))
+        compare(mut s, argv, "")?
+    }
+    let a = "\(name)/a.txt"
+    let b = "\(name)/skip.rs"
+    let binary = "\(name)/binary"
+    compare(mut s, ["-Hn", "hit", clone(a), clone(b)], "")?
+    compare(mut s, ["-I", "hit", clone(a), "-"], "hit\n")?
+    compare(mut s, ["-0l", "hit", clone(a), clone(b)], "")?
+    compare(mut s, ["hit", clone(binary)], "")?
+    compare(mut s, ["-a", "hit", clone(binary)], "")?
+    compare(mut s, ["-c", "hit", clone(binary)], "")?
+    compare(mut s, ["hit", "\(name)/missing", clone(a)], "")?
+    compare(mut s, ["-q", "hit", "\(name)/missing", clone(a)], "")?
+    Ok(())
+}
+
+fn streams(mut s: Suite) -> Result[(), String] waits {
+    let sample = "Hi\nhi there\n\nhi hi\r\nxhi\n-hi\nhi!\nββ\nfinal"
+    let cases: List[
+        List[String],
+    ] = [
+        ["hi"],
+        ["-F", ".", "-"],
+        ["-inw", "hi"],
+        ["-ix", "hi"],
+        ["-n", "--crlf", "hi$"],
+        ["-v", "hi"],
+        ["-n", ""],
+        ["-o", ""],
+        ["-on", "^|$"],
+        ["-on", "h*"],
+        ["-c", "hi"],
+        ["-co", "hi"],
+        ["-m1", "hi"],
+        ["-m", "0", "hi"],
+        ["-m2", "-v", "hi"],
+        ["-q", "hi"],
+        ["-q", "absent"],
+        ["-l", "hi"],
+        ["-H", "hi"],
+        ["-n", "--", "-hi"],
+        ["-i", "-e", "hi", "-e", "β+"],
+        ["-e^Hi", "-efinal$"],
+        ["-o", "\\p{Greek}+"],
+        ["["],
+        ["--unknown"],
+        ["-m", "bad", "hi"],
+        ["-e"],
+        [],
+    ]
+    for words in cases {
+        compare(mut s, words, sample)?
+    }
+    compare(mut s, [""], "")?
+    for data in ["abc", "abc\n", "a\r\nb", "β"] {
+        for pattern in ["", "$", "^|$", "a*"] {
+            compare(mut s, ["-o", string.from(pattern)], data)?
+            compare(mut s, ["-co", string.from(pattern)], data)?
+        }
+        compare(mut s, ["-l", "--crlf", "."], data)?
+    }
+    compare(mut s, ["hit", "-"], "pre\0hit\n")?
+    compare(mut s, ["-an", "hit"], "pre\0hit\n")?
+    for size in [
+        65530u64,
+        65531u64,
+        65532u64,
+        65533u64,
+        65534u64,
+        65535u64,
+        65536u64,
+        65537u64,
+        131072u64,
+        1048577u64,
+    ] {
+        let mut text = string.new()
+        string.push_fill(mut text, 'x', size)
+        string.push(mut text, "βhit\r\nnext\nhit")
+        compare(mut s, ["-n", "hit"], text)?
+        compare(mut s, ["-no", "βhit|^hit$"], text)?
+        compare(mut s, ["-xc", "--crlf", "x+βhit"], text)?
+    }
+    let mut generated = string.new()
+    let mut state = 481u64
+    let tokens: List[String] = ["A", "B", "a", "b", "é", "β", "_", " ", "7", ".", "\n"]
+    for i in 0u64 .. 4096 {
+        state = (state * 48271) % 2147483647
+        string.push(mut generated, tokens[state % list.len(tokens)])
+    }
+    for pattern in ["ab", "a|B+", "[A-Z]+", "é.", "a*", "^$", "\\w+", "7{1,2}", "\\bβ\\b"] {
+        for flags in ["-n", "-ic", "-F", "-v", "-w", "-o", "-m3"] {
+            compare(mut s, [string.from(flags), string.from(pattern)], generated)?
+        }
+    }
+    Ok(())
+}
+
+pub fn main(
+    root: Dir,
+    out: Stdout,
+    clock: Clock,
+    tasks: Tasks,
+    host: HostExec,
+) -> Result[(), String] waits {
+    let mut s = Suite(host: host, tasks: tasks, clock: clock, out: out, passed: 0, failed: 0)
+    let mut name = string.with_capacity(128)
+    string.push(mut name, "hgrep-test-")
+    let target = std.dir.narrow(root, "target") ?=> |_| "build target/hgrep first"
+    let tmp = std.dir.create_temp(target, mut name) ?=> |_| "cannot create test directory"
+    let outcome = files(mut s, tmp, "target/\(name)")
+    std.dir.remove_all(target, name) ?=> |_| "could not remove test directory"
+    outcome?
+    streams(mut s)?
+    let _ = stdout.write_line(out, "\(s.passed) comparisons passed, \(s.failed) failed")
+    if s.failed != 0 {
+        return Error("CLI output differs from rg")
+    }
+    Ok(())
+}

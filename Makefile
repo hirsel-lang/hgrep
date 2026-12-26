@@ -8,3 +8,8 @@ build:
 
 test:
 	$(HIRSEL) test . --all
+
+.PHONY: compare
+compare: build
+	$(HIRSEL) build tests --release --grant Exec=host -o target/differential
+	target/differential

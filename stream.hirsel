@@ -51,6 +51,9 @@ fn path_prefix(mut r: Runner, c: Config, f: Source) {
 
 fn print_path(mut r: Runner, c: Config, path: String) {
     append(mut r, path)
+    if c.crlf && !c.null_path {
+        list.push(mut r.pending, b'\r')
+    }
     list.push(
         mut r.pending,
         if c.null_path {
@@ -122,7 +125,18 @@ fn scan_line(
         }
     }
     if (c.only || c.report == Matches) && !c.invert {
+        let mut printed = false
         while let Some(span) = hit {
+            if !terminated && span.start == n {
+                if !printed {
+                    f.hits += 1
+                    if c.report == Lines {
+                        print_line(mut r, c, f, raw, c.crlf)?
+                    }
+                }
+                break
+            }
+            printed = true
             f.hits += 1
             if c.report == Lines {
                 print_line(mut r, c, f, list.slice(line, span.start, span.end), c.crlf)?
@@ -237,7 +251,15 @@ fn search_input(
     match c.report {
         Count | Matches => if selected || c.include_zero {
             path_prefix(mut r, c, f)
-            append(mut r, "\(f.hits)\n")
+            append(mut r, "\(f.hits)")
+            append(
+                mut r,
+                if c.crlf {
+                    "\r\n"
+                } else {
+                    "\n"
+                },
+            )
         },
         Paths | Missing => if selected {
             print_path(mut r, c, label)

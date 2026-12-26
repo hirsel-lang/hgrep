@@ -27,6 +27,12 @@ The command only opens input files for reading. For a narrower grant use
 `make build ROOT=.` and supply paths relative to the launch directory.
 Absolute paths are interpreted from the granted root.
 
+Run `make compare` with ripgrep 16 on PATH to check the release CLI against
+real files and piped data, including generated lines, ignore trees, invalid
+input, and long lines split around 64 KiB boundaries. Only this separate test
+driver gets permission to launch programs. It compares stdout bytes, exit
+status and the presence of diagnostics.
+
 ## Searching
 
 Run `hgrep --help` for the option list. With no path, hgrep reads a pipe
