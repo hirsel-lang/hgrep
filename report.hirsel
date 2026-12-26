@@ -29,11 +29,13 @@ fn json_stats(mut out: Bytes, s: Stats) {
     )
 }
 
-fn json_event(mut r: Runner, kind: String, quoted_path: String) {
+fn json_event(mut r: Runner, kind: String) {
     append(mut r, "{\"type\":\"")
     append(mut r, kind)
     append(mut r, "\",\"data\":{\"path\":{\"text\":")
-    append(mut r, quoted_path)
+    if let Some(quoted) = r.quoted_label {
+        list.append(mut r.pending, quoted)
+    }
     append(mut r, "}")
 }
 
@@ -87,7 +89,7 @@ fn json_end(mut r: Runner, f: Source) {
     r.totals.lines += f.selected
     r.totals.hits += f.hits
     if count > 0 {
-        json_event(mut r, "end", f.label)
+        json_event(mut r, "end")
         append(mut r, ",\"binary_offset\":")
         if let Some(n) = f.binary_at {
             bytebuf.write(mut r.pending, "\(n)")
@@ -125,7 +127,7 @@ fn render(
         } else {
             "match"
         }
-        json_event(mut r, kind, f.label)
+        json_event(mut r, kind)
         append(mut r, ",\"lines\":")
         json_bytes(mut r, raw, terminated)
         bytebuf.write(
@@ -188,22 +190,27 @@ fn remember(
     first: Option[hgrep.Span],
     take cursor: hgrep.Cursor,
 ) {
-    if list.len(f.ring) < before {
-        let mut data: Bytes = list.with_capacity(list.len(raw))
-        list.append(mut data, raw)
-        list.push(
-            mut f.ring,
-            Saved(number: f.number, offset, data: take data, first, cursor: take cursor),
-        )
-    } else {
-        let i = f.first
-        list.clear(mut f.ring[i].data)
-        list.append(mut f.ring[i].data, raw)
-        f.ring[i].number = f.number
-        f.ring[i].offset = offset
-        f.ring[i].first = first
-        f.ring[i].cursor = take cursor
-        f.first = (i + 1) % before
+    if let None = f.ring {
+        f.ring = Some(list.with_capacity(before))
+    }
+    if let Some(mut ring) = f.ring {
+        if list.len(ring) < before {
+            let mut data: Bytes = list.with_capacity(list.len(raw))
+            list.append(mut data, raw)
+            list.push(
+                mut ring,
+                Saved(number: f.number, offset, data: take data, first, cursor: take cursor),
+            )
+        } else {
+            let i = f.first
+            list.clear(mut ring[i].data)
+            list.append(mut ring[i].data, raw)
+            ring[i].number = f.number
+            ring[i].offset = offset
+            ring[i].first = first
+            ring[i].cursor = take cursor
+            f.first = (i + 1) % before
+        }
     }
 }
 
@@ -222,22 +229,31 @@ fn record(
     if terminated {
         f.consumed += 1
     }
-    let limited = match c.limit {
-        Some(n) => f.selected >= n,
-        None => false
-    }
     if !selected && f.trailing == 0 {
         if c.before > 0 {
             remember(mut f, c.before, raw, offset, first, take cursor)
         }
         return Ok(false)
     }
+    let limited = match c.limit {
+        Some(n) => f.selected >= n,
+        None => false
+    }
     if selected {
-        let n = list.len(f.ring)
+        let n = match f.ring {
+            Some(ring) => list.len(ring),
+            None => 0u64,
+        }
         if c.report == Json {
             if f.selected == 0 {
-                f.label = std.json.quote(f.label)
-                json_event(mut r, "begin", f.label)
+                if let None = r.quoted_label {
+                    r.quoted_label = Some(list.new())
+                }
+                if let Some(mut quoted) = r.quoted_label {
+                    list.clear(mut quoted)
+                    std.json.append_quoted(mut quoted, r.label)
+                }
+                json_event(mut r, "begin")
                 append(mut r, "}}\n")
             }
         } else if (f.previous == 0 && r.success)
@@ -251,25 +267,29 @@ fn record(
                 },
             )
         }
-        for i in 0u64 .. n {
-            let index = (f.first + i) % n
-            let mut prior_cursor = replace(mut f.ring[index].cursor, hgrep.cursor())
-            let prior = f.ring[index]
-            let _ = render(
-                mut r,
-                c,
-                f,
-                prior.number,
-                prior.offset,
-                prior.data,
-                true,
-                prior.first,
-                mut prior_cursor,
-                true,
-            )?
+        if n > 0 {
+            if let Some(mut ring) = f.ring {
+                for i in 0u64 .. n {
+                    let index = (f.first + i) % n
+                    let mut prior_cursor = replace(mut ring[index].cursor, hgrep.cursor())
+                    let prior = ring[index]
+                    let _ = render(
+                        mut r,
+                        c,
+                        f,
+                        prior.number,
+                        prior.offset,
+                        prior.data,
+                        true,
+                        prior.first,
+                        mut prior_cursor,
+                        true,
+                    )?
+                }
+                list.clear(mut ring)
+            }
+            f.first = 0
         }
-        list.clear(mut f.ring)
-        f.first = 0
     }
     let mut current = take cursor
     let hits = render(

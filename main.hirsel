@@ -13,24 +13,37 @@ fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u
     if c.limit == Some(0) {
         return Ok(1)
     }
+    let mode = scan_mode(c, matcher)
     let mut r = Runner(
         matcher: take matcher,
+        mode: mode,
+        detailed: detailed(c),
         output: out,
         err: err,
         pending: list.with_capacity(BLOCK),
+        label: string.new(),
+        quoted_label: None,
         success: false,
         failed: false,
         broken: false,
         written: 0,
         totals: empty_stats(),
     )
-    let mut buf: Bytes = list.with_capacity(4 * BLOCK)
+    let mut scratch = Scratch(
+        buf: if c.report == Files {
+            list.new()
+        } else {
+            list.with_capacity(4 * BLOCK)
+        },
+        carry: list.new(),
+        ring: None,
+    )
     for path in c.paths {
         if path == "-" {
-            if let Error(msg) = search_input(mut r, c, "<stdin>", true, Stdin(input), mut buf) {
+            if let Error(msg) = search_input(mut r, c, "<stdin>", true, Stdin(input), mut scratch) {
                 file_error(mut r, c, "<stdin>", msg)
             }
-        } else if let Error(msg) = visit(mut r, c, root, path, rules, mut buf) {
+        } else if let Error(msg) = visit(mut r, c, root, path, rules, mut scratch) {
             file_error(mut r, c, path, msg)
         }
         if stopped(r, c) {
