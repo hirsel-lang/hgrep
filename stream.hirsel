@@ -259,11 +259,24 @@ fn scan(
         if !c.text {
             let mut start = 0u64
             while let Some(zero) = list.find_byte(buf, start, n, 0) {
-                if !f.explicit && !c.binary {
-                    return Ok(false)
-                }
                 if f.binary_at == None {
                     f.binary_at = Some(offset + zero)
+                }
+                if !f.explicit && !c.binary {
+                    if c.report == Json {
+                        return Ok(true)
+                    }
+                    if c.report == Lines && f.selected > 0 {
+                        if f.prefix {
+                            append(mut r, f.label)
+                            append(mut r, ": ")
+                        }
+                        append(
+                            mut r, "WARNING: stopped searching binary file after match (found \"\\0\" byte around offset \(offset + zero))\n",
+                        )
+                        return Ok(true)
+                    }
+                    return Ok(false)
                 }
                 if c.report == Json {
                     break
