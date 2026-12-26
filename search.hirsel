@@ -13,6 +13,7 @@ type Engine = Literal(String) | Pattern(regex.Regex, regex.Cache)
 
 pub opaque type Matcher {
     engine: Engine,
+    blocks: bool,
 }
 
 pub type Span: key {
@@ -49,6 +50,32 @@ fn simple(pattern: String) -> bool {
     true
 }
 
+fn line_local(pattern: String) -> bool {
+    if string.contains(pattern, "(?") || string.contains(pattern, "[^") {
+        return false
+    }
+    let mut escape = false
+    let mut at = 0u64
+    while let Some((ch, end)) = string.next_scalar(pattern, at) {
+        if escape {
+            if !special(ch) && ch != 'b' && ch != 'B' && ch != 'w' && ch != 'd' {
+                return false
+            }
+            escape = false
+        } else if ch == '\\' {
+            escape = true
+        } else if ch < ' ' || ch == ':' {
+            return false
+        }
+        at = end
+    }
+    !escape
+}
+
+pub fn can_search_block(m: Matcher) -> bool {
+    m.blocks
+}
+
 pub fn compile(patterns: List[String], options: Options) -> Result[Matcher, String] {
     if list.is_empty(patterns) {
         return Error("missing pattern")
@@ -63,8 +90,11 @@ pub fn compile(patterns: List[String], options: Options) -> Result[Matcher, Stri
         && !options.whole
         && !options.ignore_case
         && (options.fixed || simple(patterns[0])) {
-        return Ok(Matcher(engine: Literal(string.from(patterns[0]))))
+        return Ok(Matcher(engine: Literal(string.from(patterns[0])), blocks: true))
     }
+    let blocks = list.len(patterns) == 1
+        && !options.whole
+        && (options.fixed || line_local(patterns[0]))
     let mut source = string.new()
     if options.whole {
         string.push(mut source, "\\A(?:")
@@ -96,12 +126,12 @@ pub fn compile(patterns: List[String], options: Options) -> Result[Matcher, Stri
         syntax: Perl,
         longest: false,
         ignore_case: options.ignore_case,
-        newline: false,
+        newline: blocks,
     )
     match regex.new_with(source, flags) {
         Ok(take re) => {
             let cache = regex.cache(re)
-            Ok(Matcher(engine: Pattern(take re, take cache)))
+            Ok(Matcher(engine: Pattern(take re, take cache), blocks: blocks))
         },
         Error(Syntax(e)) => Error("invalid regex at byte \(e.at): \(source)"),
         Error(TooBig(_)) => Error("regular expression too large"),

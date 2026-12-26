@@ -87,3 +87,54 @@ fn alternatives_word_edges_and_unicode_case() {
     assert(find(mut exact, string.as_bytes("a.*x"), 0) == None)
     assert(!result.is_ok(compile(["["], defaults())))
 }
+
+@test
+fn block_search_agrees_with_independent_lines() {
+    let rows: List[
+        String,
+    ] = ["", "  ", "admin", "badmin β", "Admin-β", "β", "12", "status=512", "abc", ""]
+    let mut block = string.new()
+    for row in rows {
+        string.push(mut block, row)
+        string.push(mut block, "\n")
+    }
+    for pattern in [
+        "",
+        "^$",
+        "^a",
+        "β$",
+        "a*",
+        "a|b",
+        "\\bβ\\b",
+        "[0-9]+",
+        "status=5[0-9]+$",
+        ".*",
+        "admin",
+    ] {
+        for fold in [false, true] {
+            let mut opts = defaults()
+            opts.ignore_case = fold
+            let mut m = compiled([string.from(pattern)], opts)
+            assert(can_search_block(m))
+            let mut at = 0u64
+            for row in rows {
+                let end = at + string.byte_len(row)
+                let expected = find(mut m, string.as_bytes(row), 0)
+                let actual = find(mut m, string.as_bytes(block), at)
+                match expected {
+                    Some(
+                        span,
+                    ) => assert(actual == Some(Span(start: span.start + at, end: span.end + at))),
+                    None => if let Some(span) = actual {
+                        assert(span.start > end)
+                    },
+                }
+                at = end + 1
+            }
+        }
+    }
+    for pattern in ["\\s", "[^x]", "(?s:.)", "\\A", "\\z", "[[:space:]]"] {
+        let m = compiled([string.from(pattern)], defaults())
+        assert(!can_search_block(m))
+    }
+}

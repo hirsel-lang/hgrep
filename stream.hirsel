@@ -160,6 +160,51 @@ fn read_block(mut src: std.io.Input, mut buf: Bytes) -> Result[u64, String] wait
     }
 }
 
+fn scan_complete(
+    mut r: Runner,
+    c: Config,
+    mut f: Source,
+    data: Bytes,
+    from: u64,
+) -> Result[bool, String] waits {
+    let mut at = from
+    let n = list.len(data)
+    while at < n {
+        let Some(hit) = hgrep.find(mut r.matcher, data, at) else {
+            break
+        }
+        if hit.start == n {
+            break
+        }
+        f.selected += 1
+        f.hits += 1
+        if c.quiet || c.report == Paths || c.report == Missing {
+            return Ok(true)
+        }
+        let Some(end) = list.find_byte(data, hit.end, n, b'\n') else {
+            return Error("missing line terminator in complete block")
+        }
+        if c.report == Lines {
+            let mut start = hit.start
+            while start > at && data[start - 1] != b'\n' {
+                start -= 1
+            }
+            if c.numbers {
+                f.number += list.count_byte(data, at, start, b'\n') + 1
+            }
+            print_line(mut r, c, f, list.slice(data, start, end), false)?
+        }
+        if c.limit == Some(f.selected) {
+            return Ok(true)
+        }
+        at = end + 1
+    }
+    if c.numbers {
+        f.number += list.count_byte(data, at, n, b'\n')
+    }
+    Ok(false)
+}
+
 fn scan(
     mut r: Runner,
     c: Config,
@@ -169,6 +214,11 @@ fn scan(
 ) -> Result[bool, String] waits {
     let mut carry: Bytes = list.new()
     let mut offset = 0u64
+    let blocks = hgrep.can_search_block(r.matcher)
+        && !c.invert
+        && !c.only
+        && !c.crlf
+        && c.report != Matches
     loop {
         let n = read_block(mut src, mut buf)?
         if n == 0 {
@@ -191,6 +241,29 @@ fn scan(
             }
         }
         let mut at = 0u64
+        if blocks && f.binary_at == None {
+            if !list.is_empty(carry) {
+                let Some(end) = list.find_byte(buf, 0, n, b'\n') else {
+                    list.append(mut carry, buf)
+                    offset += n
+                    continue
+                }
+                list.append(mut carry, list.slice(buf, 0, end))
+                if scan_line(mut r, c, mut f, carry, true)? {
+                    return Ok(true)
+                }
+                list.clear(mut carry)
+                at = end + 1
+            }
+            let mut complete = n
+            while complete > at && buf[complete - 1] != b'\n' {
+                complete -= 1
+            }
+            if scan_complete(mut r, c, mut f, list.slice(buf, 0, complete), at)? {
+                return Ok(true)
+            }
+            at = complete
+        }
         while let Some(end) = list.find_byte(buf, at, n, b'\n') {
             let part = list.slice(buf, at, end)
             if list.is_empty(carry) {
