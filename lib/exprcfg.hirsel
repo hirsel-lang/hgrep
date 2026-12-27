@@ -13103,6 +13103,7 @@ pub fn grammar() -> syntax.Grammar {
         lex_states: syntax.table(inline.as_list(LEX_STATES)),
         reserved_sets: syntax.table(inline.as_list(RESERVED_SETS)),
         reserved: syntax.table(inline.as_list(RESERVED)),
+        direct: list.new(),
         tokens: syntax.Lexicon(
             width: MAIN_WIDTH,
             ascii: syntax.table(inline.as_list(MAIN_ASCII)),

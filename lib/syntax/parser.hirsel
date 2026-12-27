@@ -1,6 +1,7 @@
 type Reused {
     tree: u64,
     child: u32,
+    count: u32,
     at: u32,
 }
 
@@ -102,7 +103,7 @@ fn without_extras(p: Pool, trees: List[u64], start: u64, end: u64) -> u64 {
 
 fn rewind_reusable(mut s: State, root: u64) {
     list.clear(mut s.reusable)
-    list.push(mut s.reusable, Reused(tree: root, child: 0, at: 0))
+    list.push(mut s.reusable, Reused(tree: root, child: 0, count: child_count(s.pool, root), at: 0))
     if !descend_reusable(mut s) {
         list.clear(mut s.reusable)
     }
@@ -114,7 +115,10 @@ fn descend_reusable(mut s: State) -> bool {
         return false
     }
     let first = child(s.pool, top.tree, 0)
-    list.push(mut s.reusable, Reused(tree: first, child: 0, at: top.at))
+    list.push(
+        mut s.reusable,
+        Reused(tree: first, child: 0, count: child_count(s.pool, first), at: top.at),
+    )
     true
 }
 
@@ -127,9 +131,12 @@ fn advance_reusable(mut s: State) {
         }
         let parent = s.reusable[list.len(s.reusable) - 1].tree
         let next = done.child + 1
-        if next < child_count(s.pool, parent) {
+        if next < s.reusable[list.len(s.reusable) - 1].count {
             let tree = child(s.pool, parent, next)
-            list.push(mut s.reusable, Reused(tree: tree, child: next, at: at))
+            list.push(
+                mut s.reusable,
+                Reused(tree: tree, child: next, count: child_count(s.pool, tree), at: at),
+            )
             return
         }
     }

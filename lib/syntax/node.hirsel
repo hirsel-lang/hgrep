@@ -26,6 +26,9 @@ pub opaque type Node: key {
 pub fn parser(take g: Grammar) -> Parser {
     let mut grammar = take g
     list.push(mut grammar.names, "ERROR")
+    if list.is_empty(grammar.direct) {
+        grammar.direct = expand(grammar)
+    }
     Parser(grammar: take grammar, state: new_state())
 }
 

@@ -26,6 +26,7 @@ pub type Grammar {
     lex_states: List[u16],
     reserved_sets: List[u16],
     reserved: List[u16],
+    direct: List[u16],
     tokens: Lexicon,
     keywords: Lexicon,
 }
@@ -81,26 +82,42 @@ fn no_actions() -> Entry {
     Entry(at: 0, count: 0, reusable: false)
 }
 
-fn lookup(g: Grammar, state: u16, symbol: u16) -> u16 {
-    let row = index(state)
-    if row < g.large_states {
-        return g.large[row * g.symbol_count + index(symbol)]
-    }
-    let mut at = wide(g.small_at[row - g.large_states])
-    let groups = g.small[at]
-    at += 1
-    for _ in 0u16 .. groups {
-        let value = g.small[at]
-        let end = at + 2 + index(g.small[at + 1])
-        at += 2
-        while at < end {
-            if g.small[at] == symbol {
-                return value
+fn expand(g: Grammar) -> List[u16] {
+    let rows = g.large_states + list.len(g.small_at)
+    let cells = rows * g.symbol_count
+    let mut out: List[u16] = list.with_capacity(cells)
+    list.fill(mut out, cells, 0)
+    for row in 0u64 .. rows {
+        let start = row * g.symbol_count
+        if row < g.large_states {
+            for symbol in 0u64 .. g.symbol_count {
+                out[start + symbol] = g.large[start + symbol]
             }
-            at += 1
+        } else {
+            let mut at = wide(g.small_at[row - g.large_states]) + 1
+            for _ in 0u16 .. g.small[at - 1] {
+                let value = g.small[at]
+                let count = index(g.small[at + 1])
+                at += 2
+                for _ in 0u64 .. count {
+                    let symbol = index(g.small[at])
+                    out[start + symbol] = value
+                    at += 1
+                }
+            }
         }
     }
-    0
+    out
+}
+
+fn lookup(g: Grammar, state: u16, symbol: u16) -> u16 {
+    let row = index(state)
+    let direct_at = row * g.symbol_count + index(symbol)
+    if direct_at < list.len(g.direct) {
+        g.direct[direct_at]
+    } else {
+        0
+    }
 }
 
 fn entry(g: Grammar, state: u16, symbol: u16) -> Entry {

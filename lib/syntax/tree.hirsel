@@ -460,95 +460,140 @@ fn new_node(mut p: Pool, g: Grammar, symbol: u16, children: List[u64], productio
 
 fn summarize(mut p: Pool, g: Grammar, t: u64) {
     let at = t >> 1
-    let mut node = p.nodes[at]
-    let broken = node.symbol >= ERROR_REPEAT
-    node.visible_children = 0
-    node.named_children = 0
-    node.cost = 0
-    node.depth = 0
-    node.descendants = 0
-    node.precedence = 0
+    let node_symbol = p.nodes[at].symbol
+    let production = p.nodes[at].production
+    let children = p.nodes[at].kids
+    let count = p.nodes[at].count
+    let mut node_flags = p.nodes[at].flags
+    let broken = node_symbol >= ERROR_REPEAT
+    let mut node_padding = zero()
+    let mut node_size = zero()
+    let mut node_cost = 0u32
+    let mut node_visible_children = 0u32
+    let mut node_named_children = 0u32
+    let mut node_descendants = 0u32
+    let mut node_precedence = 0i32
+    let mut node_depth = 0u16
+    let mut node_state = p.nodes[at].state
+    let mut node_leaf_symbol = 0u16
+    let mut node_leaf_state = 0u16
     let mut structural = 0u32
     let mut reach = 0u32
-    let start = wide(node.kids)
-    let count = wide(node.count)
+    let start = wide(children)
+    let count = wide(count)
     for i in 0u64 .. count {
         let child = p.kids[start + i]
-        let bits = flags(p, child)
-        let kind = symbol(p, child)
-        let grandchildren = child_count(p, child)
-        let gap = padding(p, child)
-        let extent = size(p, child)
-        if i == 0 {
-            node.padding = gap
-            node.size = extent
+        let mut bits: u16 = int.truncate(child & 126)
+        let mut kind: u16 = int.truncate(child >> 8 & 255)
+        let mut grandchildren = 0u32
+        let mut gap = Length(
+            bytes: int.truncate(child >> 48 & 255),
+            row: int.truncate(child >> 40 & 15),
+            column: int.truncate(child >> 32 & 255),
+        )
+        let span: u32 = int.truncate(child >> 56)
+        let mut extent = Length(bytes: span, row: 0, column: span)
+        let mut child_lookahead: u32 = int.truncate(child >> 44 & 15)
+        let mut child_cost = if bits & MISSING != 0 {
+            COST_MISSING + COST_RECOVERY
         } else {
-            node.size = add(node.size, add(gap, extent))
+            0u32
         }
-        let end = node.padding.bytes + node.size.bytes + lookahead_bytes(p, child)
+        let mut child_precedence = 0i32
+        let mut child_descendants = 0u32
+        let mut child_visible_children = 0u32
+        let mut child_named_children = 0u32
+        if !is_leaf_word(child) {
+            let child_at = child >> 1
+            bits = p.nodes[child_at].flags
+            kind = p.nodes[child_at].symbol
+            grandchildren = p.nodes[child_at].count
+            gap = p.nodes[child_at].padding
+            extent = p.nodes[child_at].size
+            child_lookahead = p.nodes[child_at].lookahead
+            child_cost = if bits & MISSING != 0 {
+                COST_MISSING + COST_RECOVERY
+            } else {
+                p.nodes[child_at].cost
+            }
+            child_precedence = p.nodes[child_at].precedence
+            child_descendants = p.nodes[child_at].descendants
+            child_visible_children = p.nodes[child_at].visible_children
+            child_named_children = p.nodes[child_at].named_children
+        }
+        if i == 0 {
+            node_padding = gap
+            node_size = extent
+        } else {
+            node_size = add(node_size, add(gap, extent))
+        }
+        let end = node_padding.bytes + node_size.bytes + child_lookahead
         if end > reach {
             reach = end
         }
         if kind != ERROR_REPEAT {
-            node.cost += error_cost(p, child)
+            node_cost += child_cost
         }
         if broken && bits & EXTRA == 0 && !(kind == ERROR && grandchildren == 0) {
             if bits & VISIBLE != 0 {
-                node.cost += COST_TREE
+                node_cost += COST_TREE
             } else if grandchildren > 0 {
-                node.cost += COST_TREE * p.nodes[child >> 1].visible_children
+                node_cost += COST_TREE * child_visible_children
             }
         }
-        node.precedence += precedence(p, child)
-        node.descendants += descendants(p, child)
+        node_precedence += child_precedence
+        node_descendants += child_descendants
         let alias = if bits & EXTRA == 0 && kind != 0 {
-            alias_at(g, node.production, structural)
+            alias_at(g, production, structural)
         } else {
             0u16
         }
         if alias != 0 {
-            node.descendants += 1
-            node.visible_children += 1
+            node_descendants += 1
+            node_visible_children += 1
             if traits(g, alias) & NAMED != 0 {
-                node.named_children += 1
+                node_named_children += 1
             }
         } else if bits & VISIBLE != 0 {
-            node.descendants += 1
-            node.visible_children += 1
+            node_descendants += 1
+            node_visible_children += 1
             if bits & NAMED != 0 {
-                node.named_children += 1
+                node_named_children += 1
             }
         } else if grandchildren > 0 {
-            node.visible_children += p.nodes[child >> 1].visible_children
-            node.named_children += p.nodes[child >> 1].named_children
+            node_visible_children += child_visible_children
+            node_named_children += child_named_children
         }
         if kind == ERROR {
-            node.flags |= FRAGILE
-            node.state = NO_STATE
+            node_flags |= FRAGILE
+            node_state = NO_STATE
         }
         if bits & EXTRA == 0 {
             structural += 1
         }
     }
-    node.lookahead = int.wrapping_sub(int.wrapping_sub(reach, node.size.bytes), node.padding.bytes)
+    let node_lookahead = int.wrapping_sub(
+        int.wrapping_sub(reach, node_size.bytes),
+        node_padding.bytes,
+    )
     if broken {
-        node.cost += COST_RECOVERY + COST_CHAR * node.size.bytes + COST_LINE * node.size.row
+        node_cost += COST_RECOVERY + COST_CHAR * node_size.bytes + COST_LINE * node_size.row
     }
     if count > 0 {
         let first = p.kids[start]
         let last = p.kids[start + count - 1]
-        node.leaf_symbol = leaf_symbol(p, first)
-        node.leaf_state = leaf_state(p, first)
+        node_leaf_symbol = leaf_symbol(p, first)
+        node_leaf_state = leaf_state(p, first)
         if fragile(p, first, FRAGILE_LEFT) {
-            node.flags |= FRAGILE_LEFT
+            node_flags |= FRAGILE_LEFT
         }
         if fragile(p, last, FRAGILE_RIGHT) {
-            node.flags |= FRAGILE_RIGHT
+            node_flags |= FRAGILE_RIGHT
         }
-        if count >= 2 && node.flags & (VISIBLE | NAMED) == 0 && symbol(p, first) == node.symbol {
+        if count >= 2 && node_flags & (VISIBLE | NAMED) == 0 && symbol(p, first) == node_symbol {
             let left = repeat_depth(p, first)
             let right = repeat_depth(p, last)
-            node.depth = 1
+            node_depth = 1
                 + if left > right {
                     left
                 } else {
@@ -556,7 +601,19 @@ fn summarize(mut p: Pool, g: Grammar, t: u64) {
                 }
         }
     }
-    p.nodes[at] = node
+    p.nodes[at].padding = node_padding
+    p.nodes[at].size = node_size
+    p.nodes[at].lookahead = node_lookahead
+    p.nodes[at].cost = node_cost
+    p.nodes[at].visible_children = node_visible_children
+    p.nodes[at].named_children = node_named_children
+    p.nodes[at].descendants = node_descendants
+    p.nodes[at].precedence = node_precedence
+    p.nodes[at].state = node_state
+    p.nodes[at].flags = node_flags
+    p.nodes[at].depth = node_depth
+    p.nodes[at].leaf_symbol = node_leaf_symbol
+    p.nodes[at].leaf_state = node_leaf_state
 }
 
 fn make_unique(mut p: Pool, t: u64) -> u64 {
