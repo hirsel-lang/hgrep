@@ -75,6 +75,21 @@ or path beginning with a dash, or pass the pattern with `-e`.
   blocks may already have printed. JSON keeps NUL in the line and reports
   the first binary offset. `-a` treats the original bytes as text.
 
+## Syntax errors
+
+`hgrep --syntax-errors [PATH...]` parses files in the exprcfg grammar, a small
+expression and configuration language, and prints one line per error. Row and
+column start at one, and both columns and offsets count bytes.
+
+```sh
+$ hgrep --syntax-errors -g '*.cfg' conf/
+conf/a.cfg:4:18: bytes 59..59: missing ]
+```
+
+Paths, globs, ignore files and `-q`, `-I` and `-0` work as in a search. The exit
+status is 0 when there is an error to show, 1 when every file parses and 2 when
+a file cannot be read. A file may hold at most 64 MiB.
+
 ## Library
 
 Add the matcher to a Hirsel project with
@@ -97,6 +112,25 @@ Each span is half-open. Start a new cursor for each line. Empty matches
 advance one byte. `hgrep.find(mut matcher, line, offset)` performs a
 single search from a byte offset. Callers supply the line without its
 terminator.
+
+`hgrep.syntax` is an incremental parser driven by packed LR tables. It follows
+tree-sitter's algorithm, including error recovery, and returns the same trees.
+`hgrep.exprcfg.grammar()` supplies the tables of one grammar.
+
+```hirsel
+let mut p = hgrep.syntax.parser(hgrep.exprcfg.grammar())
+hgrep.syntax.parse(mut p, before)
+hgrep.syntax.edit(mut p, change)
+let mut changed: List[hgrep.syntax.Range] = list.new()
+hgrep.syntax.reparse(mut p, after, mut changed)
+let mut broken: List[hgrep.syntax.Node] = list.new()
+hgrep.syntax.errors(p, mut broken)
+```
+
+Call `edit` once per text change and then `reparse` with the new text.
+`set_ranges` limits parsing to parts of a host file. A node is valid until its
+parser next parses or edits. [bench/deep-parser](bench/deep-parser/README.md)
+compares every node and changed range with tree-sitter v0.25.10.
 
 ## Scope
 

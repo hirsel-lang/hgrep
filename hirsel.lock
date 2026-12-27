@@ -32,12 +32,19 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
-        ("local/hgrep@0", LockRow(
+        ("local/hgrep_cli@0", LockRow(
             kind: Member(
                 version: "0.1.0",
                 dir: ".",
             ),
             edges: ["hirsel.ai/glob@1", "hirsel.ai/hgrep@0", "std@1"],
+        )),
+        ("local/hgrep_deep_parser@0", LockRow(
+            kind: Member(
+                version: "0.1.0",
+                dir: "bench/deep-parser",
+            ),
+            edges: ["hirsel.ai/hgrep@0", "std@1"],
         )),
         ("local/hgrep_differential@0", LockRow(
             kind: Member(

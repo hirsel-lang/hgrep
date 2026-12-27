@@ -28,6 +28,7 @@ fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u
         broken: false,
         written: 0,
         totals: empty_stats(),
+        syntax: None,
     )
     let mut scratch = Scratch(
         buf: if c.report == Files {

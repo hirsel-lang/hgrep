@@ -138,3 +138,200 @@ fn block_search_agrees_with_independent_lines() {
         assert(!can_search_block(m))
     }
 }
+
+type Seen: key {
+    named: bool,
+    missing: bool,
+    skipped: bool,
+    range: syntax.Range,
+}
+
+fn position(text: Bytes, at: u64) -> syntax.Point {
+    let mut row = 0u32
+    let mut column = 0u32
+    for b in list.slice(text, 0, at) {
+        if b == b'\n' {
+            row += 1
+            column = 0
+        } else {
+            column += 1
+        }
+    }
+    syntax.Point(row: row, column: column)
+}
+
+fn span(text: Bytes, start: u64, end: u64) -> syntax.Range {
+    syntax.Range(
+        start: position(text, start),
+        end: position(text, end),
+        start_byte: int.narrow(start),
+        end_byte: int.narrow(end),
+    )
+}
+
+fn flatten(p: syntax.Parser, mut kinds: List[String], mut seen: List[Seen]) {
+    list.clear(mut kinds)
+    list.clear(mut seen)
+    let mut pending: List[syntax.Node] = list.new()
+    if let Some(top) = syntax.root(p) {
+        list.push(mut pending, top)
+    }
+    while let Some(n) = list.pop(mut pending) {
+        list.push(mut kinds, string.from(syntax.kind(p, n)))
+        list.push(
+            mut seen,
+            Seen(
+                named: syntax.is_named(p, n),
+                missing: syntax.is_missing(p, n),
+                skipped: syntax.is_skipped(p, n),
+                range: syntax.range(p, n),
+            ),
+        )
+        syntax.children(p, n, mut pending)
+    }
+}
+
+fn splice(mut p: syntax.Parser, before: Bytes, at: u64, drop_count: u64, added: Bytes) -> Bytes {
+    let mut after: Bytes = list.new()
+    list.append(mut after, list.slice(before, 0, at))
+    list.append(mut after, added)
+    list.append(mut after, list.slice(before, at + drop_count, list.len(before)))
+    let new_end = at + list.len(added)
+    syntax.edit(
+        mut p,
+        syntax.Edit(
+            start_byte: int.narrow(at),
+            old_end_byte: int.narrow(at + drop_count),
+            new_end_byte: int.narrow(new_end),
+            start: position(before, at),
+            old_end: position(before, at + drop_count),
+            new_end: position(after, new_end),
+        ),
+    )
+    let mut changes: List[syntax.Range] = list.new()
+    syntax.reparse(mut p, after, mut changes)
+    after
+}
+
+@test
+fn reparse_of_valid_text_equals_a_fresh_parse() {
+    let text =
+        "server \"mäin\\n\" {\n  größe = [1, (2 + x) * 3]; # naß\n  f = if a then b else c;\n}\n/* é */ y = g(1).z;\n"
+    let base = string.as_bytes(text)
+    let mut fresh = syntax.parser(exprcfg.grammar())
+    let mut live = syntax.parser(exprcfg.grammar())
+    let mut kinds: List[String] = list.new()
+    let mut seen: List[Seen] = list.new()
+    let mut live_kinds: List[String] = list.new()
+    let mut live_seen: List[Seen] = list.new()
+    let mut found: List[syntax.Node] = list.new()
+    syntax.parse(mut live, base)
+    let mut broke = 0u64
+    let mut kept = 0u64
+    let mut at = 0u64
+    while let Some((_, next)) = string.next_scalar(text, at) {
+        for added in ["", " ", "\n", "é", "(", "\"", "}"] {
+            let cut = if added == "" {
+                next - at
+            } else {
+                0u64
+            }
+            let changed = splice(mut live, base, at, cut, string.as_bytes(added))
+            syntax.parse(mut fresh, changed)
+            list.clear(mut found)
+            syntax.errors(fresh, mut found)
+            if list.is_empty(found) {
+                kept += 1
+                flatten(fresh, mut kinds, mut seen)
+                flatten(live, mut live_kinds, mut live_seen)
+                assert(live_kinds == kinds && live_seen == seen)
+            } else {
+                broke += 1
+            }
+            let _ = splice(
+                mut live,
+                changed,
+                at,
+                string.byte_len(added),
+                list.slice(base, at, at + cut),
+            )
+            syntax.parse(mut fresh, base)
+            flatten(fresh, mut kinds, mut seen)
+            flatten(live, mut live_kinds, mut live_seen)
+            assert(live_kinds == kinds && live_seen == seen)
+        }
+        at = next
+    }
+    assert(broke > 0 && kept > 0)
+}
+
+@test
+fn syntax_errors_name_utf8_byte_spans() {
+    let cases: List[
+        (String, List[(u64, u64, String)]),
+    ] = [
+        ("größe = [1, 2;\nß = (1 + 2;\n", [(15, 15, "]"), (28, 28, ")")]),
+        ("é = 1 @ + 2;\n", [(7, 8, "ERROR")]),
+        ("é { é = 1;", [(12, 12, "}")]),
+    ]
+    let mut p = syntax.parser(exprcfg.grammar())
+    let mut found: List[syntax.Node] = list.new()
+    for (text, wanted) in cases {
+        let data = string.as_bytes(text)
+        syntax.parse(mut p, data)
+        list.clear(mut found)
+        syntax.errors(p, mut found)
+        assert(list.len(found) == list.len(wanted))
+        for i in 0u64 .. list.len(found) {
+            let (start, end, name) = wanted[i]
+            assert(syntax.range(p, found[i]) == span(data, start, end))
+            assert(syntax.kind(p, found[i]) == name)
+            assert(syntax.is_missing(p, found[i]) == (start == end))
+        }
+    }
+}
+
+@test
+fn included_ranges_skip_host_text_and_keep_its_offsets() {
+    let text = "<p>é</p>\n<x>a = (1 +</x>\n<x> 2);</x>\n"
+    let data = string.as_bytes(text)
+    let mut p = syntax.parser(exprcfg.grammar())
+    let ranges: List[syntax.Range] = [span(data, 13, 21), span(data, 29, 33)]
+    assert(!syntax.set_ranges(mut p, [ranges[1], ranges[0]]))
+    assert(syntax.set_ranges(mut p, ranges))
+    syntax.parse(mut p, data)
+    let mut kinds: List[String] = list.new()
+    let mut seen: List[Seen] = list.new()
+    flatten(p, mut kinds, mut seen)
+    let mut numbers: List[syntax.Range] = list.new()
+    for i in 0u64 .. list.len(seen) {
+        assert(!seen[i].skipped && !seen[i].missing)
+        if kinds[i] == "number" {
+            list.push(mut numbers, seen[i].range)
+        }
+    }
+    assert(numbers == [span(data, 30, 31), span(data, 18, 19)])
+}
+
+@test
+fn reparse_reports_only_the_restructured_range() {
+    let before = string.as_bytes("é = 1;\nb = 2;\n")
+    let after = string.as_bytes("é = 1;\nb = x;\n")
+    let mut p = syntax.parser(exprcfg.grammar())
+    syntax.parse(mut p, before)
+    let at = span(before, 12, 13)
+    syntax.edit(
+        mut p,
+        syntax.Edit(
+            start_byte: 12,
+            old_end_byte: 13,
+            new_end_byte: 13,
+            start: at.start,
+            old_end: at.end,
+            new_end: at.end,
+        ),
+    )
+    let mut changes: List[syntax.Range] = list.new()
+    syntax.reparse(mut p, after, mut changes)
+    assert(changes == [span(after, 12, 13)])
+}

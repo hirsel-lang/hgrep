@@ -1,4 +1,4 @@
-type Report: key = Lines | Count | Matches | Paths | Missing | Files | Json
+type Report: key = Lines | Count | Matches | Paths | Missing | Files | Json | Syntax
 
 type Config {
     search: hgrep.Options,
@@ -59,7 +59,7 @@ fn options() -> Config {
 }
 
 fn usage() -> String {
-    "hgrep 0.1.0 — search lines in files or standard input\n\nUsage: hgrep [OPTIONS] PATTERN [PATH...]\n       hgrep [OPTIONS] -e PATTERN... [--] [PATH...]\n       hgrep --files [PATH...]\n\nWithout a path, read piped input or search the current directory in a terminal.\nUse - for stdin. Directories are recursive. Regular expressions are the default.\n\n  -e, --regexp PATTERN    add an alternative pattern (repeatable)\n  -F, --fixed-strings     search for literal strings\n  -i, --ignore-case       ignore case (Unicode)\n  -w, --word-regexp       require word boundaries on the outside\n  -x, --line-regexp       match the whole line\n  -v, --invert-match      select nonmatching lines\n  -m, --max-count NUM     stop after NUM selected lines per file\n  -A, --after-context N   show N following lines\n  -B, --before-context N  show N preceding lines\n  -C, --context N         show N lines on each side\n      --json              emit JSON Lines events with byte offsets\n  -g, --glob GLOB         include matching files, or exclude with !GLOB\n  -G, --glob-not GLOB     exclude matching files\n      --hidden            walk hidden files and directories\n      --no-ignore         skip ignore files\n      --no-require-git    honor .gitignore outside Git repositories\n  -u, --unrestricted      -u no ignores, -uu hidden too, -uuu binary too\n  -a, --text              search binary data as text\n      --binary            report binary matches during traversal\n      --crlf              recognize CRLF as a line ending\n  -n, --line-number       prefix output with one-based line numbers\n  -H, --with-filename     always prefix paths (-I, --no-filename to omit)\n  -o, --only-matching     print each nonoverlapping match separately\n  -c, --count             count selected lines (-co counts matches)\n      --count-matches     count matches per file\n      --include-zero      include zero counts\n  -l, --files-with-matches  print paths with a match\n      --files-without-match print paths with no match\n      --files             list files without searching\n  -0, --null              terminate printed paths with a NUL\n  -q, --quiet             stop on first match and print nothing\n      --no-messages       suppress file errors\n  -h, --help              show this help\n  -V, --version           show version\n\nExit status: 0 selected, 1 no selection, 2 error."
+    "hgrep 0.1.0 — search lines in files or standard input\n\nUsage: hgrep [OPTIONS] PATTERN [PATH...]\n       hgrep [OPTIONS] -e PATTERN... [--] [PATH...]\n       hgrep --files [PATH...]\n       hgrep --syntax-errors [PATH...]\n\nWithout a path, read piped input or search the current directory in a terminal.\nUse - for stdin. Directories are recursive. Regular expressions are the default.\n\n  -e, --regexp PATTERN    add an alternative pattern (repeatable)\n  -F, --fixed-strings     search for literal strings\n  -i, --ignore-case       ignore case (Unicode)\n  -w, --word-regexp       require word boundaries on the outside\n  -x, --line-regexp       match the whole line\n  -v, --invert-match      select nonmatching lines\n  -m, --max-count NUM     stop after NUM selected lines per file\n  -A, --after-context N   show N following lines\n  -B, --before-context N  show N preceding lines\n  -C, --context N         show N lines on each side\n      --json              emit JSON Lines events with byte offsets\n  -g, --glob GLOB         include matching files, or exclude with !GLOB\n  -G, --glob-not GLOB     exclude matching files\n      --hidden            walk hidden files and directories\n      --no-ignore         skip ignore files\n      --no-require-git    honor .gitignore outside Git repositories\n  -u, --unrestricted      -u no ignores, -uu hidden too, -uuu binary too\n  -a, --text              search binary data as text\n      --binary            report binary matches during traversal\n      --crlf              recognize CRLF as a line ending\n  -n, --line-number       prefix output with one-based line numbers\n  -H, --with-filename     always prefix paths (-I, --no-filename to omit)\n  -o, --only-matching     print each nonoverlapping match separately\n  -c, --count             count selected lines (-co counts matches)\n      --count-matches     count matches per file\n      --include-zero      include zero counts\n  -l, --files-with-matches  print paths with a match\n      --files-without-match print paths with no match\n      --files             list files without searching\n      --syntax-errors     parse exprcfg files and print each syntax error\n  -0, --null              terminate printed paths with a NUL\n  -q, --quiet             stop on first match and print nothing\n      --no-messages       suppress file errors\n  -h, --help              show this help\n  -V, --version           show version\n\nExit status: 0 selected, 1 no selection, 2 error."
 }
 
 fn needs_value(key: String) -> bool {
@@ -170,6 +170,9 @@ fn flag(mut c: Config, key: String, arg: String) -> Result[(), String] {
         "--files" => {
             c.report = Files
         },
+        "--syntax-errors" => {
+            c.report = Syntax
+        },
         "-q" | "--quiet" => {
             c.quiet = true
         },
@@ -279,7 +282,7 @@ fn parse(argv: Args, terminal: bool) -> Result[Config, String] {
             return Ok(take c)
         }
     }
-    if c.report == Files {
+    if c.report == Files || c.report == Syntax {
         list.push(mut c.patterns, "")
     } else if list.is_empty(c.patterns) {
         if list.is_empty(c.paths) {

@@ -4,7 +4,17 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     description: Some("Line-oriented regular expression and literal search for files and streams."),
     charge: ChargeV1,
-    sources: [("search.hirsel", "hgrep")],
+    sources: [
+        ("search.hirsel", "hgrep"),
+        ("syntax/grammar.hirsel", "syntax"),
+        ("syntax/tree.hirsel", "syntax"),
+        ("syntax/lexer.hirsel", "syntax"),
+        ("syntax/stack.hirsel", "syntax"),
+        ("syntax/parser.hirsel", "syntax"),
+        ("syntax/changes.hirsel", "syntax"),
+        ("syntax/node.hirsel", "syntax"),
+        ("exprcfg.hirsel", "exprcfg"),
+    ],
     dependencies: [
         (
             "regex",

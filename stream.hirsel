@@ -14,6 +14,7 @@ type Runner {
     broken: bool,
     written: u64,
     totals: Stats,
+    syntax: Option[Syntax],
 }
 
 type Scratch {
@@ -553,6 +554,9 @@ fn search_input(
         string.clear(mut r.label)
         string.push(mut r.label, label)
     }
+    if c.report == Syntax {
+        return check_syntax(mut r, c, label, take src, mut s)
+    }
     let mut ring = replace(mut s.ring, None)
     if let Some(mut saved) = ring {
         list.clear(mut saved)
@@ -605,7 +609,7 @@ fn search_input(
             print_path(mut r, c, label)
         },
         Json => json_end(mut r, f),
-        main.Lines | main.Files => {},
+        main.Lines | main.Files | Syntax => {},
     }
     if list.len(r.pending) >= BLOCK {
         flush(mut r)?

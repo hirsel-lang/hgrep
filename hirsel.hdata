@@ -1,7 +1,7 @@
 pkg_v1.Workspace(
-    members: ["lib", "tests"],
+    members: ["lib", "tests", "bench/deep-parser"],
     root_package: Some(Package(
-        name: "local/hgrep",
+        name: "local/hgrep_cli",
         version: "0.1.0",
         min_hirsel: "0.6.0",
         description: Some(
@@ -12,6 +12,7 @@ pkg_v1.Workspace(
             ("args.hirsel", "main"),
             ("stream.hirsel", "main"),
             ("report.hirsel", "main"),
+            ("errors.hirsel", "main"),
             ("walk.hirsel", "main"),
             ("main.hirsel", "main"),
         ],

@@ -1,0 +1,4 @@
+{
+  "grammars": [{ "name": "exprcfg", "scope": "source.exprcfg", "path": ".", "file-types": ["exprcfg"] }],
+  "metadata": { "version": "1.0.0", "license": "MIT", "description": "Expression and configuration grammar" }
+}
