@@ -769,7 +769,7 @@ fn visit(
     match stat.kind {
         Directory => visit_dir(mut r, c, root, path, label, filters, mut s),
         File => visit_file(mut r, c, root, path, label, true, mut s),
-        _ => return Error("expected a regular file or directory"),
+        Symlink | Other => return Error("expected a regular file or directory"),
     }
     Ok(())
 }

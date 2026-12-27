@@ -605,7 +605,7 @@ fn search_input(
             print_path(mut r, c, label)
         },
         Json => json_end(mut r, f),
-        _ => {},
+        main.Lines | main.Files => {},
     }
     if list.len(r.pending) >= BLOCK {
         flush(mut r)?
