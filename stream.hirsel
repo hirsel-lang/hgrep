@@ -483,7 +483,9 @@ fn scan_matches(
         }
         while at < line {
             if !c.invert && f.trailing == 0 && at < near {
-                f.number += list.count_byte(data, at, near, b'\n')
+                if c.numbers || r.detailed {
+                    f.number += list.count_byte(data, at, near, b'\n')
+                }
                 f.consumed += near - at
                 at = near
                 continue
