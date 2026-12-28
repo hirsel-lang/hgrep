@@ -358,14 +358,27 @@ fn scan_rows(
     Ok((start, false))
 }
 
+// Below this many bytes for each selected line, one pass over all lines costs less than a
+// search for each match.
+const DENSE_LINE: u64 = 128
+
+const SAMPLE_LINES: u64 = 16
+
+const ROWS_BYTES: u64 = 16384
+
+// Searches for each match in turn, up to the end of the data or until SAMPLE_LINES lines in a
+// row took fewer than dense bytes each. Returns where it stopped and whether all is done.
 fn scan_complete(
     mut r: Runner,
     c: Config,
     mut f: Source,
     data: Bytes,
     from: u64,
-) -> Result[bool, String] waits {
+    dense: u64,
+) -> Result[(u64, bool), String] waits {
     let mut at = from
+    let mut mark = from
+    let mut lines = 0u64
     let n = list.len(data)
     while at < n {
         let Some(hit) = hgrep.find(mut r.matcher, data, at) else {
@@ -377,14 +390,14 @@ fn scan_complete(
         f.selected += 1
         f.hits += 1
         if c.quiet || c.report == Paths || c.report == Missing {
-            return Ok(true)
+            return Ok((at, true))
         }
         let Some(end) = list.find_byte(data, hit.end, n, b'\n') else {
             return Error("missing line terminator in complete block")
         }
         if c.report == Lines {
             let start = match list.rfind_byte(data, at, hit.start, b'\n') {
-                Some(mark) => mark + 1,
+                Some(before) => before + 1,
                 None => at,
             }
             if c.numbers {
@@ -393,14 +406,22 @@ fn scan_complete(
             print_line(mut r, c, f, list.slice(data, start, end), false, f.number, false)?
         }
         if c.limit == Some(f.selected) {
-            return Ok(true)
+            return Ok((at, true))
         }
         at = end + 1
+        lines += 1
+        if lines == SAMPLE_LINES {
+            if at - mark < SAMPLE_LINES * dense {
+                return Ok((at, false))
+            }
+            lines = 0
+            mark = at
+        }
     }
     if c.numbers && c.report == Lines {
         f.number += list.count_byte(data, at, n, b'\n')
     }
-    Ok(false)
+    Ok((n, false))
 }
 
 // Whether a run of selected lines leaves as it stands.
@@ -509,20 +530,6 @@ fn scan_mode(c: Config, m: hgrep.Matcher) -> ScanMode {
     }
 }
 
-fn dense(c: Config, data: Bytes, start: u64) -> bool {
-    if c.invert || c.report == Count || c.search.word {
-        return true
-    }
-    let sample = 1024u64
-    list.len(data) - start >= sample
-        && list.find_bytes(
-            list.slice(data, start, start + sample),
-            0,
-            string.as_bytes(c.patterns[0]),
-        )
-            != None
-}
-
 fn scan_buffer(
     mut r: Runner,
     c: Config,
@@ -556,17 +563,40 @@ fn scan_buffer(
                     return Ok(true)
                 }
                 at = complete
-            } else if r.mode == ShortLiteral && dense(c, data, at) {
+            } else if r.mode == ShortLiteral && c.invert {
                 let (next, done) = scan_rows(mut r, c, mut f, data, at)?
                 if done {
                     return Ok(true)
                 }
                 at = next
+            } else if r.mode == ShortLiteral {
+                while at < complete {
+                    let (next, done) = scan_complete(mut r, c, mut f, data, at, DENSE_LINE)?
+                    if done {
+                        return Ok(true)
+                    }
+                    at = next
+                    while at < complete {
+                        let part = list.slice(data, 0, order.min(complete, at + ROWS_BYTES))
+                        let before = f.selected
+                        let (reached, stop) = scan_rows(mut r, c, mut f, part, at)?
+                        if stop {
+                            return Ok(true)
+                        }
+                        let sparse = reached == at
+                            || reached - at > (f.selected - before) * DENSE_LINE
+                        at = reached
+                        if sparse || list.len(part) == complete {
+                            break
+                        }
+                    }
+                }
             } else {
-                if scan_complete(mut r, c, mut f, data, at)? {
+                let (next, done) = scan_complete(mut r, c, mut f, data, at, 0)?
+                if done {
                     return Ok(true)
                 }
-                at = complete
+                at = next
             }
         }
     }

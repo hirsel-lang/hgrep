@@ -9,7 +9,7 @@ pub fn defaults() -> Options {
     Options(fixed: false, ignore_case: false, word: false, whole: false)
 }
 
-type Engine = Literal(String) | Pattern(regex.Regex, regex.Cache)
+type Engine = Literal(String, list.ByteHits) | Pattern(regex.Regex, regex.Cache)
 
 pub opaque type Matcher {
     engine: Engine,
@@ -183,7 +183,9 @@ pub fn compile(patterns: List[String], options: Options) -> Result[Matcher, Stri
         && !options.whole
         && !options.ignore_case
         && (options.fixed || is_literal(patterns[0])) {
-        return Ok(Matcher(engine: Literal(string.from(patterns[0])), blocks: true, grow_after: 0))
+        let lit = string.from(patterns[0])
+        let hits = list.byte_hits(string.as_bytes(lit))
+        return Ok(Matcher(engine: Literal(take lit, hits), blocks: true, grow_after: 0))
     }
     let mut source = string.new()
     if join(mut source, patterns, options, true) {
@@ -279,9 +281,12 @@ pub fn find(mut m: Matcher, line: Bytes, at: u64) -> Option[Span] {
         return None
     }
     match m.engine {
-        Literal(lit) => match list.find_bytes(line, at, string.as_bytes(lit)) {
-            Some(start) => Some(Span(start: start, end: start + string.byte_len(lit))),
-            None => None,
+        Literal(lit, hits) => {
+            let mut fresh = hits
+            match list.next_hit(line, string.as_bytes(lit), mut fresh, at) {
+                Some(start) => Some(Span(start: start, end: start + string.byte_len(lit))),
+                None => None,
+            }
         },
         Pattern(re, mut cache) => {
             if m.grow_after != 0 {

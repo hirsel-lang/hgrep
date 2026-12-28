@@ -231,6 +231,10 @@ fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
     for token in ["ab", "aaa", "x.y", "αβ", "β", "0123456789abcdef", "0123456789abcdefg"] {
         let mut lines = string.new()
         for i in 0u64 .. 900 {
+            if i % 300 == 299 {
+                // Few enough matches that the search leaves the pass over all lines.
+                string.push_repeat(mut lines, "....\n", 8000)
+            }
             let width = i % 64
             let gap = (width + 64 - string.byte_len(lines) % 64) % 64
             string.push_fill(mut lines, '.', gap)
