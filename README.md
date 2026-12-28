@@ -7,7 +7,7 @@ Search runs in process without a shell or external search program.
 
 ## Build and run
 
-Use a current Hirsel toolchain with the 0.6 package format. The lockfile
+Use a current Hirsel toolchain with the 0.7 package format. The lockfile
 pins [regex](https://github.com/hirsel-lang/regex) and
 [glob](https://github.com/hirsel-lang/glob) by Git revision.
 

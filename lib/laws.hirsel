@@ -92,7 +92,7 @@ fn alternatives_word_edges_and_unicode_case() {
 fn block_search_agrees_with_independent_lines() {
     let rows: List[
         String,
-    ] = ["", "  ", "admin", "badmin β", "Admin-β", "β", "12", "status=512", "abc", ""]
+    ] = ["", "  ", "admin", "badmin β", "Admin-β", "β", "12", "status=512", "abc", "a]-c", ""]
     let mut block = string.new()
     for row in rows {
         string.push(mut block, row)
@@ -110,6 +110,20 @@ fn block_search_agrees_with_independent_lines() {
         "status=5[0-9]+$",
         ".*",
         "admin",
+        "\\s",
+        "[^x]+",
+        "[^-]+",
+        "[^--c]+",
+        "[^]a]+",
+        "[]c-]+",
+        "[^a[^\\sb]]+",
+        "[^\\S]+$",
+        "[\\s\\d]+",
+        "\\W+",
+        "\\D+$",
+        "\\P{Greek}+",
+        "[^\\p{Greek}]+",
+        "(?:n|(?<x>s))[^1]*",
     ] {
         for fold in [false, true] {
             let mut opts = defaults()
@@ -133,7 +147,7 @@ fn block_search_agrees_with_independent_lines() {
             }
         }
     }
-    for pattern in ["\\s", "[^x]", "(?s:.)", "\\A", "\\z", "[[:space:]]"] {
+    for pattern in ["[^a&&b]", "[^\\s--b]", "(?s:.)", "\\A", "\\z", "[[:space:]]", "[\\t-a]"] {
         let m = compiled([string.from(pattern)], defaults())
         assert(!can_search_block(m))
     }

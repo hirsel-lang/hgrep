@@ -120,7 +120,6 @@ fn scan_line(
     raw: Bytes,
     terminated: bool,
 ) -> Result[bool, String] waits {
-    f.number += 1
     let n = list.len(raw)
     let trim = c.crlf && n > 0 && raw[n - 1] == b'\r'
     let line = list.slice(
@@ -133,7 +132,22 @@ fn scan_line(
         },
     )
     let mut cursor = hgrep.cursor()
-    let mut hit = hgrep.next(mut r.matcher, line, mut cursor)
+    let first = hgrep.next(mut r.matcher, line, mut cursor)
+    report_line(mut r, c, mut f, raw, terminated, first, take cursor)
+}
+
+fn report_line(
+    mut r: Runner,
+    c: Config,
+    mut f: Source,
+    raw: Bytes,
+    terminated: bool,
+    first: Option[hgrep.Span],
+    take cursor: hgrep.Cursor,
+) -> Result[bool, String] waits {
+    f.number += 1
+    let n = list.len(raw)
+    let mut hit = first
     if r.detailed && (f.binary_at == None || c.report == Json) {
         if (hit != None) == c.invert && f.trailing == 0 && c.before == 0 {
             f.consumed += n
@@ -162,6 +176,16 @@ fn scan_line(
         }
     }
     if (c.only || c.report == Matches) && !c.invert {
+        let line = list.slice(
+            raw,
+            0,
+            if c.crlf && n > 0 && raw[n - 1] == b'\r' {
+                n - 1
+            } else {
+                n
+            },
+        )
+        let mut cursor = take cursor
         let mut printed = false
         while let Some(span) = hit {
             if !terminated && span.start == n {
@@ -379,17 +403,107 @@ fn scan_complete(
     Ok(false)
 }
 
-type ScanMode: key = PerLine | FindMatch | ShortLiteral
+// Whether a run of selected lines leaves as it stands.
+fn plain_runs(c: Config, f: Source) -> bool {
+    c.limit == None
+        && !c.quiet
+        && (c.report == Count || c.report == Lines && !c.numbers && !f.prefix)
+}
+
+// Finds the lines with a match, so that the lines between them need no search of their own.
+fn scan_matches(
+    mut r: Runner,
+    c: Config,
+    mut f: Source,
+    data: Bytes,
+    from: u64,
+) -> Result[bool, String] waits {
+    let n = list.len(data)
+    let mut at = from
+    while at < n {
+        let hit = match hgrep.find(mut r.matcher, data, at) {
+            Some(span) => if span.start < n {
+                Some(span)
+            } else {
+                None
+            },
+            None => None,
+        }
+        let line = match hit {
+            Some(span) => match list.rfind_byte(data, at, span.start, b'\n') {
+                Some(mark) => mark + 1,
+                None => at,
+            },
+            None => n,
+        }
+        let mut near = line
+        for _ in 0u64 .. c.before {
+            if near == at {
+                break
+            }
+            near = match list.rfind_byte(data, at, near - 1, b'\n') {
+                Some(mark) => mark + 1,
+                None => at,
+            }
+        }
+        if c.invert && !r.detailed && at < line && plain_runs(c, f) {
+            let count = list.count_byte(data, at, line, b'\n')
+            f.number += count
+            f.selected += count
+            f.hits += count
+            if c.report == Lines {
+                list.append(mut r.pending, list.slice(data, at, line))
+                if list.len(r.pending) >= BLOCK {
+                    flush(mut r)?
+                }
+            }
+            at = line
+        }
+        while at < line {
+            if !c.invert && f.trailing == 0 && at < near {
+                f.number += list.count_byte(data, at, near, b'\n')
+                f.consumed += near - at
+                at = near
+                continue
+            }
+            let Some(end) = list.find_byte(data, at, line, b'\n') else {
+                return Error("missing line terminator in complete block")
+            }
+            let part = list.slice(data, at, end)
+            if report_line(mut r, c, mut f, part, true, None, hgrep.cursor())? {
+                return Ok(true)
+            }
+            at = end + 1
+        }
+        if let Some(span) = hit {
+            let Some(end) = list.find_byte(data, span.end, n, b'\n') else {
+                return Error("missing line terminator in complete block")
+            }
+            let first = hgrep.Span(start: span.start - line, end: span.end - line)
+            let part = list.slice(data, line, end)
+            if report_line(mut r, c, mut f, part, true, Some(first), hgrep.after(first))? {
+                return Ok(true)
+            }
+            at = end + 1
+        }
+    }
+    Ok(false)
+}
+
+type ScanMode: key = PerLine | MatchedLines | FindMatch | ShortLiteral
 
 fn scan_mode(c: Config, m: hgrep.Matcher) -> ScanMode {
-    if detailed(c) || !hgrep.can_search_block(m) || c.only || c.crlf || c.report == Matches {
+    if !hgrep.can_search_block(m) || c.crlf {
         return PerLine
+    }
+    if detailed(c) || c.only || c.report == Matches {
+        return MatchedLines
     }
     if literal_rows(c) {
         return ShortLiteral
     }
     if c.invert {
-        PerLine
+        MatchedLines
     } else {
         FindMatch
     }
@@ -437,7 +551,12 @@ fn scan_buffer(
         }
         if at < complete {
             let data = list.slice(buf, 0, complete)
-            if r.mode == ShortLiteral && dense(c, data, at) {
+            if r.mode == MatchedLines {
+                if scan_matches(mut r, c, mut f, data, at)? {
+                    return Ok(true)
+                }
+                at = complete
+            } else if r.mode == ShortLiteral && dense(c, data, at) {
                 let (next, done) = scan_rows(mut r, c, mut f, data, at)?
                 if done {
                     return Ok(true)

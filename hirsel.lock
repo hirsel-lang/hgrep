@@ -19,8 +19,8 @@ pkg_v1.Lock(
         ("hirsel.ai/regex@2", LockRow(
             kind: Published(
                 version: "2.7.0",
-                root: "sha256:3babbabc033729c1861789f9bcc7a15044a24d65f0f0215254726450ec001f24",
-                source: Git(url: "https://github.com/hirsel-lang/regex", rev: "a2ef7eedc4d67ef5625da37c842a13c580ec8d8b"),
+                root: "sha256:5098a4711de06acc765a7f9c886e0dcc07126a24af2b3e8f2534d9ebf9ce5607",
+                source: Git(url: "https://github.com/hirsel-lang/regex", rev: "1bfc8cf701b0602118b417f24fc47b946dd41e7b"),
             ),
             edges: ["hirsel.ai/unicode@1", "std@1"],
         )),

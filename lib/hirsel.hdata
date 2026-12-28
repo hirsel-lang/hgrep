@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/hgrep",
     version: "0.1.0",
-    min_hirsel: "0.6.0",
+    min_hirsel: "0.7.0",
     description: Some("Line-oriented regular expression and literal search for files and streams."),
     charge: ChargeV1,
     sources: [
@@ -21,10 +21,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/regex",
                 major: 2,
-                root: "sha256:3babbabc033729c1861789f9bcc7a15044a24d65f0f0215254726450ec001f24",
+                root: "sha256:5098a4711de06acc765a7f9c886e0dcc07126a24af2b3e8f2534d9ebf9ce5607",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/regex",
-                    rev: "a2ef7eedc4d67ef5625da37c842a13c580ec8d8b",
+                    rev: "1bfc8cf701b0602118b417f24fc47b946dd41e7b",
                 ),
                 authority: [],
             ),
