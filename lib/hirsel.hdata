@@ -21,10 +21,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/regex",
                 major: 2,
-                root: "sha256:4a25ae002fa4761fb47bb41c83659a07b79ec50db760248853c20531646e62bf",
+                root: "sha256:151cfc92c7dc2ee64b71da5ebe57bbd58e8c7810eede40a97230d0ee7973f6a1",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/regex",
-                    rev: "513408de495d9a005594e0590920d3db653be1b8",
+                    rev: "21137ee340e6b6d638d7cc8254d0f35ce9302d16",
                 ),
                 authority: [],
             ),
