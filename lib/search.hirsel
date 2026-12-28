@@ -14,6 +14,8 @@ type Engine = Literal(String) | Pattern(regex.Regex, regex.Cache)
 pub opaque type Matcher {
     engine: Engine,
     blocks: bool,
+    // The bytes a pattern may still read with the cache it has, or 0 once that is settled.
+    grow_after: u64,
 }
 
 pub type Span: key {
@@ -181,7 +183,7 @@ pub fn compile(patterns: List[String], options: Options) -> Result[Matcher, Stri
         && !options.whole
         && !options.ignore_case
         && (options.fixed || is_literal(patterns[0])) {
-        return Ok(Matcher(engine: Literal(string.from(patterns[0])), blocks: true))
+        return Ok(Matcher(engine: Literal(string.from(patterns[0])), blocks: true, grow_after: 0))
     }
     let mut source = string.new()
     if join(mut source, patterns, options, true) {
@@ -242,12 +244,30 @@ fn join(mut source: String, patterns: List[String], options: Options, blocks: bo
     true
 }
 
+const SMALL_READ: u64 = 16384
+
+const LARGEST_CACHE: u64 = 33554432
+
+// A counted repeat such as .{300,} passes through as many automaton states as it counts,
+// each as long as its count. With too few of them every line restarts on the slow engine.
+fn grown_cache(re: regex.Regex) -> Option[regex.Cache] {
+    if regex.cache_bytes(re) <= regex.DEFAULT_CACHE_BUDGET / 2 {
+        return None
+    }
+    let size = regex.size(re)
+    let budget = order.min(size * size / 8192, LARGEST_CACHE)
+    if budget <= regex.cache_bytes(re) {
+        return None
+    }
+    Some(regex.cache_with_budget(re, budget))
+}
+
 fn matcher(source: String, ignore_case: bool, blocks: bool) -> Result[Matcher, String] {
     let flags = regex.Options(syntax: Perl, longest: false, ignore_case, newline: blocks)
     match regex.new_with(source, flags) {
         Ok(take re) => {
             let cache = regex.cache(re)
-            Ok(Matcher(engine: Pattern(take re, take cache), blocks))
+            Ok(Matcher(engine: Pattern(take re, take cache), blocks, grow_after: SMALL_READ))
         },
         Error(Syntax(e)) => Error("invalid regex at byte \(e.at): \(source)"),
         Error(TooBig(_)) => Error("regular expression too large"),
@@ -263,9 +283,19 @@ pub fn find(mut m: Matcher, line: Bytes, at: u64) -> Option[Span] {
             Some(start) => Some(Span(start: start, end: start + string.byte_len(lit))),
             None => None,
         },
-        Pattern(re, mut cache) => match regex.find_bytes(re, mut cache, line, at) {
-            Some(hit) => Some(Span(start: hit.start, end: hit.end)),
-            None => None,
+        Pattern(re, mut cache) => {
+            if m.grow_after != 0 {
+                m.grow_after = int.saturating_sub(m.grow_after, list.len(line) - at)
+                if m.grow_after == 0 {
+                    if let Some(take larger) = grown_cache(re) {
+                        cache = take larger
+                    }
+                }
+            }
+            match regex.find_bytes(re, mut cache, line, at) {
+                Some(hit) => Some(Span(start: hit.start, end: hit.end)),
+                None => None,
+            }
         },
     }
 }
