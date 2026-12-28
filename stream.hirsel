@@ -381,10 +381,11 @@ fn scan_complete(
     let mut lines = 0u64
     let n = list.len(data)
     while at < n {
-        let Some(hit) = hgrep.find(mut r.matcher, data, at) else {
+        let Some(hit) = hgrep.find_end(mut r.matcher, data, at) else {
             break
         }
-        if hit.start == n {
+        // Only an empty match ends past the last line's terminator.
+        if hit == n {
             break
         }
         f.selected += 1
@@ -392,11 +393,11 @@ fn scan_complete(
         if c.quiet || c.report == Paths || c.report == Missing {
             return Ok((at, true))
         }
-        let Some(end) = list.find_byte(data, hit.end, n, b'\n') else {
+        let Some(end) = list.find_byte(data, hit, n, b'\n') else {
             return Error("missing line terminator in complete block")
         }
         if c.report == Lines {
-            let start = match list.rfind_byte(data, at, hit.start, b'\n') {
+            let start = match list.rfind_byte(data, at, hit, b'\n') {
                 Some(before) => before + 1,
                 None => at,
             }

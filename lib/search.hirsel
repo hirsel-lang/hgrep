@@ -310,6 +310,16 @@ pub opaque type Cursor {
     previous_end: Option[u64],
 }
 
+// The end of a match on the first line that has one, which need not be the first match there.
+pub fn find_end(mut m: Matcher, block: Bytes, at: u64) -> Option[u64] {
+    if let Pattern(re, mut cache) = m.engine {
+        if m.grow_after == 0 && at <= list.len(block) {
+            return regex.find_end_bytes(re, mut cache, block, at)
+        }
+    }
+    Some(find(mut m, block, at)?.end)
+}
+
 pub fn cursor() -> Cursor {
     Cursor(at: 0, previous_end: None)
 }
