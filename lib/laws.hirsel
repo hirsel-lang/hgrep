@@ -124,6 +124,8 @@ fn block_search_agrees_with_independent_lines() {
         "\\P{Greek}+",
         "[^\\p{Greek}]+",
         "(?:n|(?<x>s))[^1]*",
+        "[^\\x00-\\x7F]+",
+        "\\x61\\x{64}|[\\x30-\\x39]+$",
     ] {
         for fold in [false, true] {
             let mut opts = defaults()
@@ -147,7 +149,17 @@ fn block_search_agrees_with_independent_lines() {
             }
         }
     }
-    for pattern in ["[^a&&b]", "[^\\s--b]", "(?s:.)", "\\A", "\\z", "[[:space:]]", "[\\t-a]"] {
+    for pattern in [
+        "[^a&&b]",
+        "[^\\s--b]",
+        "(?s:.)",
+        "\\A",
+        "\\z",
+        "[[:space:]]",
+        "[\\t-a]",
+        "\\x0A",
+        "[\\x00-\\x7F]",
+    ] {
         let m = compiled([string.from(pattern)], defaults())
         assert(!can_search_block(m))
     }

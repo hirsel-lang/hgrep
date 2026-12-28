@@ -61,6 +61,29 @@ fn group_stays_in_line(rest: String) -> bool {
     !string.starts_with(rest, "(?")
 }
 
+// The scalar of the hex escape whose digits start at at, and where the escape ends.
+fn hex_escape(pattern: String, at: u64) -> Option[(u64, u64)] {
+    let n = string.byte_len(pattern)
+    let (first, stop, end) = if follows(pattern, at, b'{') {
+        let close = string.find(pattern, at, "}")?
+        (at + 1, close, close + 1)
+    } else {
+        (at, at + 2, at + 2)
+    }
+    if stop > n || stop == first || stop - first > 8 {
+        return None
+    }
+    let mut value = 0u64
+    for i in first .. stop {
+        let digit = std.hex.digit(string.as_bytes(pattern)[i])
+        if digit > 15 {
+            return None
+        }
+        value = value * 16 + int.widen(digit)
+    }
+    Some((value, end))
+}
+
 fn follows(pattern: String, at: u64, c: u8) -> bool {
     at < string.byte_len(pattern) && string.as_bytes(pattern)[at] == c
 }
@@ -71,6 +94,7 @@ fn stay_in_line(mut out: String, pattern: String) -> bool {
     let n = string.byte_len(pattern)
     let mut depth = 0u64
     let mut last = ' '
+    let mut negated = false
     let mut at = 0u64
     while let Some((c, end)) = string.next_scalar(pattern, at) {
         let rest = string.slice(pattern, at, n)
@@ -107,6 +131,17 @@ fn stay_in_line(mut out: String, pattern: String) -> bool {
                 string.push(mut out, "[")
                 string.push(mut out, string.slice(pattern, at, stop))
                 string.push(mut out, "&&[^\\n]]")
+            } else if after == 'x' {
+                let Some((value, close)) = hex_escape(pattern, stop) else {
+                    return false
+                }
+                // A negated class leaves the line break out whatever it lists. In another one
+                // this may open a range that holds it.
+                if value <= 10 && !(depth == 1 && negated) {
+                    return false
+                }
+                stop = close
+                string.push(mut out, string.slice(pattern, at, stop))
             } else if after == 'S'
                 || after == 'w'
                 || after == 'd'
@@ -129,6 +164,9 @@ fn stay_in_line(mut out: String, pattern: String) -> bool {
         if c == '[' {
             if depth > 0 && (last == '-' || after == ':') {
                 return false
+            }
+            if depth == 0 {
+                negated = after == '^'
             }
             depth += 1
             string.push(mut out, "[")
