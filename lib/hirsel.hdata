@@ -2,6 +2,7 @@ pkg_v1.Package(
     name: "hirsel.ai/hgrep",
     version: "0.1.0",
     min_hirsel: "0.7.0",
+    license: Some("MIT"),
     description: Some("Line-oriented regular expression and literal search for files and streams."),
     charge: ChargeV1,
     sources: [
@@ -15,6 +16,7 @@ pkg_v1.Package(
         ("syntax/node.hirsel", "syntax"),
         ("exprcfg.hirsel", "exprcfg"),
     ],
+    assets: Some(["NOTICES.md"]),
     dependencies: [
         (
             "regex",
