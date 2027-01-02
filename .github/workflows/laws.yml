@@ -1,0 +1,46 @@
+name: Package laws
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '25 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@7fbceed651772e4141ac75a70dead862bcbb3f34
+    with:
+      seed: bootstrap-de549aea
+      seed-sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
+      paths: |
+        .
+        lib
+        tests
+        bench/deep-parser
+      tests: |
+        .
+        lib
+      required: |
+        local/hgrep_cli@0/main/globset_filters_preserve_last_rule_precedence
+        local/hgrep_cli@0/main/json_builder_formats_valid_events_and_binary_lines
+        local/hgrep_cli@0/main/non_utf8_filename_skips_entry_without_aborting_dir
+        local/hgrep_cli@0/main/zero_limit_validates_paths_before_exiting
+        hirsel.ai/hgrep@0/hgrep/alternatives_word_edges_and_unicode_case
+        hirsel.ai/hgrep@0/hgrep/block_search_agrees_with_independent_lines
+        hirsel.ai/hgrep@0/hgrep/cursor_terminates_and_skips_adjacent_empty_matches
+        hirsel.ai/hgrep@0/hgrep/included_ranges_skip_host_text_and_keep_its_offsets
+        hirsel.ai/hgrep@0/hgrep/literal_offsets_match_naive_search
+        hirsel.ai/hgrep@0/hgrep/reparse_of_valid_text_equals_a_fresh_parse
+        hirsel.ai/hgrep@0/hgrep/reparse_reports_only_the_restructured_range
+        hirsel.ai/hgrep@0/hgrep/syntax_errors_name_utf8_byte_spans
+      floors: '{".": 4, "lib": 8}'

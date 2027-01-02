@@ -23,48 +23,85 @@ fn detailed(c: Config) -> bool {
     !c.quiet && (c.report == Json || (c.report == Lines && (c.before > 0 || c.after > 0)))
 }
 
-fn json_stats(mut out: Bytes, s: Stats) {
-    bytebuf.write(
-        mut out, "{\"searches\":\(s.searches),\"searches_with_match\":\(s.files),\"bytes_searched\":\(s.searched),\"bytes_printed\":\(s.printed),\"matched_lines\":\(s.lines),\"matches\":\(s.hits)}",
-    )
+fn write_json_stats(mut b: std.json.Builder, s: Stats) {
+    std.json.begin_object(mut b)
+    std.json.builder_field_u64(mut b, "searches", s.searches)
+    std.json.builder_field_u64(mut b, "searches_with_match", s.files)
+    std.json.builder_field_u64(mut b, "bytes_searched", s.searched)
+    std.json.builder_field_u64(mut b, "bytes_printed", s.printed)
+    std.json.builder_field_u64(mut b, "matched_lines", s.lines)
+    std.json.builder_field_u64(mut b, "matches", s.hits)
+    std.json.end_object(mut b)
 }
 
-fn json_event(mut r: Runner, kind: String) {
-    append(mut r, "{\"type\":\"")
-    append(mut r, kind)
-    append(mut r, "\",\"data\":{\"path\":{\"text\":")
-    if let Some(quoted) = r.quoted_label {
-        list.append(mut r.pending, quoted)
-    }
-    append(mut r, "}")
+fn begin_json_event(mut b: std.json.Builder, kind: String, label: String) {
+    std.json.begin_object(mut b)
+    std.json.builder_field_str(mut b, "type", kind)
+    std.json.builder_field_object(mut b, "data")
+    std.json.builder_field_object(mut b, "path")
+    std.json.builder_field_str(mut b, "text", label)
+    std.json.end_object(mut b)
 }
 
-fn json_bytes(mut r: Runner, raw: Bytes, terminated: bool) {
+fn write_json_bytes(mut b: std.json.Builder, raw: Bytes, terminated: bool) {
+    std.json.begin_object(mut b)
     if let Some(text) = string.view_utf8(raw) {
-        append(mut r, "{\"text\":")
-        std.json.append_quoted(mut r.pending, text)
         if terminated {
-            let _ = list.pop(mut r.pending)
-            append(mut r, "\\n\"}")
+            let mut with_nl = string.with_capacity(list.len(raw) + 1)
+            string.push(mut with_nl, text)
+            string.push_char(mut with_nl, '\n')
+            std.json.builder_field_str(mut b, "text", with_nl)
         } else {
-            list.push(mut r.pending, b'}')
+            std.json.builder_field_str(mut b, "text", text)
         }
     } else {
-        append(mut r, "{\"bytes\":\"")
+        let mut encoded = string.new()
         if terminated {
             let n = list.len(raw)
             let rest = n % 3
-            string.append_base64_bytes(list.slice(raw, 0, n - rest), mut r.pending)
+            std.base64.encode(mut encoded, list.slice(raw, 0, n - rest))
             let mut tail: Inline[u8, 3] = [b'\n'; 3]
             for i in 0u64 .. rest {
                 tail[i] = raw[n - rest + i]
             }
-            string.append_base64_bytes(list.slice(inline.as_list(tail), 0, rest + 1), mut r.pending)
+            std.base64.encode(mut encoded, list.slice(inline.as_list(tail), 0, rest + 1))
         } else {
-            string.append_base64_bytes(raw, mut r.pending)
+            std.base64.encode(mut encoded, raw)
         }
-        append(mut r, "\"}")
+        std.json.builder_field_str(mut b, "bytes", encoded)
     }
+    std.json.end_object(mut b)
+}
+
+fn format_json_begin(label: String) -> String {
+    let mut b = std.json.builder()
+    begin_json_event(mut b, "begin", label)
+    std.json.end_object(mut b)
+    std.json.end_object(mut b)
+    std.json.finish_builder(take b)
+}
+
+fn format_json_end(label: String, binary_at: Option[u64], stats: Stats) -> String {
+    let mut b = std.json.builder()
+    begin_json_event(mut b, "end", label)
+    std.json.builder_field_opt_u64(mut b, "binary_offset", binary_at)
+    std.json.builder_key(mut b, "stats")
+    write_json_stats(mut b, stats)
+    std.json.end_object(mut b)
+    std.json.end_object(mut b)
+    std.json.finish_builder(take b)
+}
+
+fn format_json_summary(totals: Stats) -> String {
+    let mut b = std.json.builder()
+    std.json.begin_object(mut b)
+    std.json.builder_field_str(mut b, "type", "summary")
+    std.json.builder_field_object(mut b, "data")
+    std.json.builder_key(mut b, "stats")
+    write_json_stats(mut b, totals)
+    std.json.end_object(mut b)
+    std.json.end_object(mut b)
+    std.json.finish_builder(take b)
 }
 
 fn json_end(mut r: Runner, f: Source) {
@@ -89,23 +126,14 @@ fn json_end(mut r: Runner, f: Source) {
     r.totals.lines += f.selected
     r.totals.hits += f.hits
     if count > 0 {
-        json_event(mut r, "end")
-        append(mut r, ",\"binary_offset\":")
-        if let Some(n) = f.binary_at {
-            bytebuf.write(mut r.pending, "\(n)")
-        } else {
-            append(mut r, "null")
-        }
-        append(mut r, ",\"stats\":")
-        json_stats(mut r.pending, stats)
-        append(mut r, "}}\n")
+        append(mut r, format_json_end(r.label, f.binary_at, stats))
+        list.push(mut r.pending, b'\n')
     }
 }
 
 fn json_summary(mut r: Runner) {
-    append(mut r, "{\"type\":\"summary\",\"data\":{\"stats\":")
-    json_stats(mut r.pending, r.totals)
-    append(mut r, "}}\n")
+    append(mut r, format_json_summary(r.totals))
+    list.push(mut r.pending, b'\n')
 }
 
 fn render(
@@ -119,21 +147,23 @@ fn render(
     first: Option[hgrep.Span],
     mut cursor: hgrep.Cursor,
     context: bool,
-) -> Result[u64, String] waits {
+) -> Result[u64, String] {
     let json = c.report == Json
+    let mut jb: Option[std.json.Builder] = None
     if json {
         let kind = if context {
             "context"
         } else {
             "match"
         }
-        json_event(mut r, kind)
-        append(mut r, ",\"lines\":")
-        json_bytes(mut r, raw, terminated)
-        bytebuf.write(
-            mut r
-                .pending, ",\"line_number\":\(number),\"absolute_offset\":\(offset),\"submatches\":[",
-        )
+        let mut b = std.json.builder()
+        begin_json_event(mut b, kind, r.label)
+        std.json.builder_key(mut b, "lines")
+        write_json_bytes(mut b, raw, terminated)
+        std.json.builder_field_u64(mut b, "line_number", number)
+        std.json.builder_field_u64(mut b, "absolute_offset", offset)
+        std.json.builder_field_array(mut b, "submatches")
+        jb = Some(take b)
     }
     let mut hits = 0u64
     if (json || c.only) && context == c.invert {
@@ -155,14 +185,13 @@ fn render(
             }
             let part = list.slice(line, hit.start, hit.end)
             if json {
-                if hits > 0 {
-                    append(mut r, ",")
-                }
-                append(mut r, "{\"match\":")
-                json_bytes(mut r, part, false)
-                bytebuf.write(mut r.pending, ",\"start\":\(hit.start),\"end\":\(hit.end)}")
-                if list.len(r.pending) >= BLOCK {
-                    flush(mut r)?
+                if let Some(mut b) = jb {
+                    std.json.begin_object(mut b)
+                    std.json.builder_key(mut b, "match")
+                    write_json_bytes(mut b, part, false)
+                    std.json.builder_field_u64(mut b, "start", hit.start)
+                    std.json.builder_field_u64(mut b, "end", hit.end)
+                    std.json.end_object(mut b)
                 }
             } else {
                 print_line(mut r, c, f, part, c.crlf, number, context)?
@@ -172,7 +201,13 @@ fn render(
         }
     }
     if json {
-        append(mut r, "]}}\n")
+        if let Some(take mut b) = replace(mut jb, None) {
+            std.json.end_array(mut b)
+            std.json.end_object(mut b)
+            std.json.end_object(mut b)
+            append(mut r, std.json.finish_builder(take b))
+            list.push(mut r.pending, b'\n')
+        }
         if list.len(r.pending) >= BLOCK {
             flush(mut r)?
         }
@@ -222,7 +257,7 @@ fn record(
     terminated: bool,
     first: Option[hgrep.Span],
     take cursor: hgrep.Cursor,
-) -> Result[bool, String] waits {
+) -> Result[bool, String] {
     let selected = (first != None) != c.invert
     let offset = f.consumed
     f.consumed += list.len(raw)
@@ -246,15 +281,8 @@ fn record(
         }
         if c.report == Json {
             if f.selected == 0 {
-                if let None = r.quoted_label {
-                    r.quoted_label = Some(list.new())
-                }
-                if let Some(mut quoted) = r.quoted_label {
-                    list.clear(mut quoted)
-                    std.json.append_quoted(mut quoted, r.label)
-                }
-                json_event(mut r, "begin")
-                append(mut r, "}}\n")
+                append(mut r, format_json_begin(r.label))
+                list.push(mut r.pending, b'\n')
             }
         } else if (f.previous == 0 && r.success)
             || (f.previous > 0 && f.number - n > f.previous + 1) {

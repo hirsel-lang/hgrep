@@ -23,7 +23,7 @@ type Visit {
 
 const BLOCK: u64 = 1048576
 
-fn load(root: Dir, name: String) -> Result[Reader, String] waits {
+fn load(root: Dir, name: String) -> Result[Reader, String] {
     let mut data: Bytes = list.new()
     std.file.read_bounded(root, mut data, name, 67108864) ?=> |_| "cannot read \(name)"
     Ok(Reader(data: take data, at: 0))
@@ -122,7 +122,7 @@ fn read_ranges(mut r: Reader, text: Bytes) -> Result[List[hgrep.syntax.Range], S
     Ok(take out)
 }
 
-fn flush(out: Stdout, mut text: String) -> Result[(), String] waits {
+fn flush(out: Stdout, mut text: String) -> Result[(), String] {
     stdout.write(out, text) ?=> |_| "cannot write to stdout"
     string.clear(mut text)
     Ok(())
@@ -142,7 +142,7 @@ fn dump(
     mut text: String,
     mut pending: List[Visit],
     mut below: List[hgrep.syntax.Node],
-) -> Result[u64, String] waits {
+) -> Result[u64, String] {
     let mut count = 0u64
     if let Some(top) = hgrep.syntax.root(p) {
         list.push(mut pending, Visit(node: top, depth: 0))
@@ -187,7 +187,7 @@ fn dump_all(
     texts: List[Bytes],
     changes: List[Change],
     regions: List[Region],
-) -> Result[String, String] waits {
+) -> Result[String, String] {
     let mut p = hgrep.syntax.parser(hgrep.exprcfg.grammar())
     let mut text = string.new()
     let mut pending: List[Visit] = list.new()
@@ -244,12 +244,7 @@ fn milliseconds(ns: u64) -> String {
     "\(ns / 1000000).\(zeros)\(rest)"
 }
 
-fn time_full(
-    clock: Clock,
-    out: Stdout,
-    texts: List[Bytes],
-    rounds: u64,
-) -> Result[(), String] waits {
+fn time_full(clock: Clock, out: Stdout, texts: List[Bytes], rounds: u64) -> Result[(), String] {
     let mut p = hgrep.syntax.parser(hgrep.exprcfg.grammar())
     for _ in 0u64 .. rounds {
         let start = core.host.mono_ns(clock)
@@ -269,7 +264,7 @@ fn time_edits(
     texts: List[Bytes],
     changes: List[Change],
     rounds: u64,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut p = hgrep.syntax.parser(hgrep.exprcfg.grammar())
     let mut found: List[hgrep.syntax.Range] = list.new()
     for _ in 0u64 .. rounds {
@@ -294,7 +289,7 @@ fn time_edits(
     Ok(())
 }
 
-fn run(argv: Args, root: Dir, clock: Clock, out: Stdout, err: Stderr) -> Result[(), String] waits {
+fn run(argv: Args, root: Dir, clock: Clock, out: Stdout, err: Stderr) -> Result[(), String] {
     let Some(mode) = args.get(argv, 0) else {
         return Error("usage: deep_parser dump|full|edit [ROUNDS]")
     }
@@ -348,13 +343,7 @@ fn run(argv: Args, root: Dir, clock: Clock, out: Stdout, err: Stderr) -> Result[
     }
 }
 
-pub fn main(
-    argv: Args,
-    root: Dir,
-    clock: Clock,
-    out: Stdout,
-    err: Stderr,
-) -> Result[(), Exit] waits {
+pub fn main(argv: Args, root: Dir, clock: Clock, out: Stdout, err: Stderr) -> Result[(), Exit] {
     match run(argv, root, clock, out, err) {
         Ok(_) => Ok(()),
         Error(msg) => {

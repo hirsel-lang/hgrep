@@ -13,7 +13,7 @@ type Output {
     diagnostic: bool,
 }
 
-fn receive(take pipe: ReadHalf, take until: Until) -> Result[Bytes, String] waits {
+fn receive(take pipe: ReadHalf, take until: Until) -> Result[Bytes, String] {
     let mut input = take pipe
     let mut data: Bytes = list.new()
     loop {
@@ -28,17 +28,12 @@ fn receive(take pipe: ReadHalf, take until: Until) -> Result[Bytes, String] wait
     }
 }
 
-fn feed(take pipe: WriteHalf, text: String, until: Until) waits {
+fn feed(take pipe: WriteHalf, text: String, until: Until) {
     let mut w = take pipe
     let _ = std.net.send_all(mut w, string.as_bytes(text), b"", until)
 }
 
-fn execute(
-    s: Suite,
-    reference: bool,
-    words: List[String],
-    text: String,
-) -> Result[Output, String] waits {
+fn execute(s: Suite, reference: bool, words: List[String], text: String) -> Result[Output, String] {
     let mut argv: List[Bytes] = list.new()
     if reference {
         list.push(mut argv, string.into_bytes("--sort=path"))
@@ -132,7 +127,7 @@ fn normalized_events(data: Bytes) -> Result[Bytes, String] {
     Ok(string.into_bytes(take result))
 }
 
-fn compare(mut s: Suite, words: List[String], text: String) -> Result[(), String] waits {
+fn compare(mut s: Suite, words: List[String], text: String) -> Result[(), String] {
     let mut reference = execute(s, true, words, text)?
     let mut actual = execute(s, false, words, text)?
     if !list.is_empty(words) && words[0] == "--json" && !list.contains(words, "-m0") {
@@ -161,12 +156,12 @@ fn compare(mut s: Suite, words: List[String], text: String) -> Result[(), String
     Ok(())
 }
 
-fn write(root: Dir, path: String, text: String) -> Result[(), String] waits {
+fn write(root: Dir, path: String, text: String) -> Result[(), String] {
     std.file.write(root, path, string.as_bytes(text)) ?=> |_| "cannot write \(path)"
     Ok(())
 }
 
-fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
+fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] {
     let _ = std.dir.create_dir_all(root, ".git/info") ?=> |_| "cannot create Git fixture"
     let _ = std.dir.create_dir_all(root, "src/nested") ?=> |_| "cannot create tree"
     write(root, ".git/info/exclude", "tmp.*\n")?
@@ -272,7 +267,7 @@ fn files(mut s: Suite, root: Dir, name: String) -> Result[(), String] waits {
     Ok(())
 }
 
-fn limit_context(mut s: Suite) -> Result[(), String] waits {
+fn limit_context(mut s: Suite) -> Result[(), String] {
     let text = "hit hit\nhit\nhit\nhit\nhit\n0\n1\n2\n3\n4\n5\nhit\n"
     let modes: List[
         List[String],
@@ -297,7 +292,7 @@ fn limit_context(mut s: Suite) -> Result[(), String] waits {
     Ok(())
 }
 
-fn streams(mut s: Suite) -> Result[(), String] waits {
+fn streams(mut s: Suite) -> Result[(), String] {
     let sample = "Hi\nhi there\n\nhi hi\r\nxhi\n-hi\nhi!\nββ\nfinal"
     let cases: List[
         List[String],
@@ -412,7 +407,7 @@ pub fn main(
     clock: Clock,
     tasks: Tasks,
     host: HostExec,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut s = Suite(host: host, tasks: tasks, clock: clock, out: out, passed: 0, failed: 0)
     let mut name = string.with_capacity(128)
     string.push(mut name, "hgrep-test-")

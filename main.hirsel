@@ -1,4 +1,25 @@
-fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u8, String] waits {
+fn check_zero_limit_paths(
+    paths: List[String],
+    check: scoped fn(String) -> Result[(), String],
+    on_error: scoped fn(String, String),
+) -> u8 {
+    let mut failed = false
+    for path in paths {
+        if path != "-" {
+            if let Error(msg) = check(path) {
+                failed = true
+                on_error(path, msg)
+            }
+        }
+    }
+    if failed {
+        2u8
+    } else {
+        1u8
+    }
+}
+
+fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u8, String] {
     if c.help || c.version {
         let text = if c.help {
             usage()
@@ -10,8 +31,19 @@ fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u
     }
     let rules = filters(c.globs)?
     let matcher = hgrep.compile(c.patterns, c.search)?
-    if c.limit == Some(0) {
-        return Ok(1)
+    if c.limit == Some(0) && c.report != Files {
+        let status = check_zero_limit_paths(
+            c.paths,
+            fn(path: String) -> Result[(), String] {
+                validate_path(root, path)
+            },
+            fn(path: String, msg: String) {
+                if !c.no_messages {
+                    let _ = stderr.write_line(err, "hgrep: \(path): \(msg)")
+                }
+            },
+        )
+        return Ok(status)
     }
     let mode = scan_mode(c, matcher)
     let mut r = Runner(
@@ -22,7 +54,6 @@ fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u
         err: err,
         pending: list.with_capacity(BLOCK),
         label: string.new(),
-        quoted_label: None,
         success: false,
         failed: false,
         broken: false,
@@ -69,13 +100,7 @@ fn run(c: Config, root: Dir, input: Stdin, out: Stdout, err: Stderr) -> Result[u
     )
 }
 
-pub fn main(
-    argv: Args,
-    input: Stdin,
-    out: Stdout,
-    err: Stderr,
-    root: Dir,
-) -> Result[(), Exit] waits {
+pub fn main(argv: Args, input: Stdin, out: Stdout, err: Stderr, root: Dir) -> Result[(), Exit] {
     let outcome = match parse(argv, stdin.is_terminal(input)) {
         Ok(c) => run(c, root, input, out, err),
         Error(take msg) => Error(take msg),

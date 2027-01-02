@@ -1,54 +1,74 @@
-type Override {
-    pattern: glob.Glob,
-    basename: bool,
+type RuleMeta: key {
+    order: u64,
     exclude: bool,
 }
 
 type Filters {
-    rules: List[Override],
+    basename_set: glob.globset.GlobSet,
+    basename_meta: List[RuleMeta],
+    path_set: glob.globset.GlobSet,
+    path_meta: List[RuleMeta],
     positive: bool,
+    has_rules: bool,
     has_path_rule: bool,
 }
 
 fn filters(globs: List[String]) -> Result[Filters, String] {
-    let mut result = Filters(rules: list.new(), positive: false, has_path_rule: false)
-    if list.is_empty(globs) {
-        return Ok(take result)
-    }
-    let mut opts = glob.default_options()
-    opts.literal_separator = true
-    for g in globs {
-        let exclude = string.starts_with(g, "!")
-        let start = if exclude {
-            1u64
-        } else {
-            0u64
-        }
-        let pat = string.slice(g, start, string.byte_len(g))
-        let anchored = string.starts_with(pat, "/")
-        let body = string.slice(
-            pat,
-            if anchored {
+    let mut basename_builder = glob.globset.builder()
+    let mut path_builder = glob.globset.builder()
+    let mut basename_meta: List[RuleMeta] = list.new()
+    let mut path_meta: List[RuleMeta] = list.new()
+    let mut positive = false
+    let mut has_rules = false
+    let mut has_path_rule = false
+    if !list.is_empty(globs) {
+        let mut opts = glob.default_options()
+        opts.literal_separator = true
+        let mut order = 0u64
+        for g in globs {
+            let exclude = string.starts_with(g, "!")
+            let start = if exclude {
                 1u64
             } else {
                 0u64
-            },
-            string.byte_len(pat),
-        )
-        let compiled = glob.compile_with(body, opts) ?=> |_| "invalid glob: \(g)"
-        if !exclude {
-            result.positive = true
+            }
+            let pat = string.slice(g, start, string.byte_len(g))
+            let anchored = string.starts_with(pat, "/")
+            let body = string.slice(
+                pat,
+                if anchored {
+                    1u64
+                } else {
+                    0u64
+                },
+                string.byte_len(pat),
+            )
+            let compiled = glob.compile_with(body, opts) ?=> |_| "invalid glob: \(g)"
+            if !exclude {
+                positive = true
+            }
+            let basename = !string.contains(pat, "/")
+            if basename {
+                let _ = glob.globset.add(mut basename_builder, take compiled)
+                list.push(mut basename_meta, RuleMeta(order: order, exclude: exclude))
+            } else {
+                has_path_rule = true
+                let _ = glob.globset.add(mut path_builder, take compiled)
+                list.push(mut path_meta, RuleMeta(order: order, exclude: exclude))
+            }
+            has_rules = true
+            order += 1
         }
-        let basename = !string.contains(pat, "/")
-        if !basename {
-            result.has_path_rule = true
-        }
-        list.push(
-            mut result.rules,
-            Override(pattern: take compiled, basename: basename, exclude: exclude),
-        )
     }
-    Ok(take result)
+    Ok(Filters(
+        basename_set: glob.globset.build(take basename_builder),
+        basename_meta: take basename_meta,
+        path_set: glob.globset.build(take path_builder),
+        path_meta: take path_meta,
+        positive: positive,
+        has_rules: has_rules,
+        has_path_rule: has_path_rule,
+    ))
 }
 
 type Layer {
@@ -98,6 +118,7 @@ type WalkState {
     raw_buf: Bytes,
     dir_names: Option[String],
     raw_entries: Option[List[RawEntry]],
+    glob_hits: List[u64],
     cur_path: String,
     cur_show: String,
 }
@@ -108,7 +129,7 @@ fn load_rule(
     mut text: String,
     path: String,
     rank: u64,
-) waits {
+) {
     string.clear(mut text)
     if let Ok(()) = std.file.read_string_bounded(root, mut text, path, 4194304) {
         if let Ok(take rules) = glob.gitignore.parse(text) {
@@ -126,7 +147,7 @@ fn load_dir_rules(
     load_gitignore: bool,
     has_ignore: bool,
     has_rgignore: bool,
-) -> bool waits {
+) -> bool {
     if !has_git_dir && !load_gitignore && !has_ignore && !has_rgignore {
         return false
     }
@@ -170,7 +191,7 @@ fn descend_ancestor(
     mut cur_path: String,
     ancestor: String,
     mut git: bool,
-) waits {
+) {
     string.clear(mut cur_path)
     string.push(mut cur_path, ancestor)
     if string.byte_len(cur_path) > 0 {
@@ -197,6 +218,7 @@ fn included_entry(
     c: Config,
     filters: Filters,
     ignore: Option[IgnoreState],
+    mut glob_hits: List[u64],
     name: String,
     mut cur_path: String,
     path_prefix: u64,
@@ -204,30 +226,46 @@ fn included_entry(
     show_prefix: u64,
     dir: bool,
 ) -> bool {
-    if !list.is_empty(filters.rules) {
+    if filters.has_rules {
+        let mut best: Option[RuleMeta] = None
+        if !glob.globset.is_empty(filters.basename_set) {
+            list.clear(mut glob_hits)
+            glob.globset.matches_into(filters.basename_set, name, mut glob_hits)
+            for idx in glob_hits {
+                let meta = filters.basename_meta[idx]
+                match best {
+                    Some(prev) => if meta.order > prev.order {
+                        best = Some(meta)
+                    },
+                    None => {
+                        best = Some(meta)
+                    },
+                }
+            }
+        }
         if filters.has_path_rule {
             string.push(mut cur_show, name)
-        }
-        let mut i = list.len(filters.rules)
-        while i > 0 {
-            i -= 1
-            let rule = filters.rules[i]
-            let matched = if rule.basename {
-                glob.is_match(rule.pattern, name)
-            } else if let Some(rest) = string.strip_prefix(cur_show, "./") {
-                glob.is_match(rule.pattern, rest)
+            list.clear(mut glob_hits)
+            if let Some(rest) = string.strip_prefix(cur_show, "./") {
+                glob.globset.matches_into(filters.path_set, rest, mut glob_hits)
             } else {
-                glob.is_match(rule.pattern, cur_show)
+                glob.globset.matches_into(filters.path_set, cur_show, mut glob_hits)
             }
-            if matched {
-                if filters.has_path_rule {
-                    string.truncate(mut cur_show, show_prefix)
+            for idx in glob_hits {
+                let meta = filters.path_meta[idx]
+                match best {
+                    Some(prev) => if meta.order > prev.order {
+                        best = Some(meta)
+                    },
+                    None => {
+                        best = Some(meta)
+                    },
                 }
-                return !rule.exclude
             }
-        }
-        if filters.has_path_rule {
             string.truncate(mut cur_show, show_prefix)
+        }
+        if let Some(winner) = best {
+            return !winner.exclude
         }
     }
     if filters.positive && !dir {
@@ -261,7 +299,7 @@ fn included_entry(
     c.hidden || !string.starts_with(name, ".")
 }
 
-fn file_error(mut r: Runner, c: Config, label: String, message: String) waits {
+fn file_error(mut r: Runner, c: Config, label: String, message: String) {
     r.failed = true
     if !c.no_messages {
         let _ = stderr.write_line(r.err, "hgrep: \(label): \(message)")
@@ -276,7 +314,7 @@ fn visit_file(
     label: String,
     explicit: bool,
     mut s: Scratch,
-) waits {
+) {
     if c.report == Files {
         r.success = true
         if !c.quiet {
@@ -302,6 +340,75 @@ fn stopped(r: Runner, c: Config) -> bool {
     r.broken || (r.success && c.quiet)
 }
 
+fn parse_dir_chunk(
+    raw_buf: Bytes,
+    count: u64,
+    ignore: bool,
+    skip_hidden: bool,
+    mut scan: DirScan,
+    mut dir_names: Option[String],
+    mut raw_entries: Option[List[RawEntry]],
+) -> Result[(), ()] {
+    let mut cur = std.cursor.new(raw_buf)
+    for _ in 0u64 .. count {
+        let kind_res: Result[u8, std.cursor.Error] = std.cursor.take_le(mut cur)
+        let Ok(kind) = kind_res else {
+            return Error(())
+        }
+        if kind > 3u8 {
+            return Error(())
+        }
+        let size_res: Result[u16, std.cursor.Error] = std.cursor.take_le(mut cur)
+        let Ok(size) = size_res else {
+            return Error(())
+        }
+        let name_len: u64 = int.widen(size)
+        let Ok(raw_name) = std.cursor.take_bytes(mut cur, name_len) else {
+            return Error(())
+        }
+        let Some(text) = string.view_utf8(raw_name) else {
+            continue
+        }
+        if ignore && name_len > 0 && raw_name[0] == b'.' {
+            if name_len == 4 && text == ".git" {
+                scan.has_git = true
+                if kind != 0u8 {
+                    scan.has_git_dir = true
+                }
+            } else if name_len == 10 && text == ".gitignore" {
+                scan.has_gitignore = true
+            } else if name_len == 7 && text == ".ignore" {
+                scan.has_ignore = true
+            } else if name_len == 9 && text == ".rgignore" {
+                scan.has_rgignore = true
+            }
+        }
+        if kind <= 1u8 {
+            if skip_hidden && name_len > 0 && raw_name[0] == b'.' {
+                continue
+            }
+            if let None = dir_names {
+                dir_names = Some(string.new())
+            }
+            if let None = raw_entries {
+                raw_entries = Some(list.new())
+            }
+            if let Some(mut names) = dir_names {
+                let start = string.byte_len(names)
+                string.push(mut names, text)
+                let end = string.byte_len(names)
+                if let Some(mut entries) = raw_entries {
+                    list.push(mut entries, RawEntry(start: start, end: end, dir: kind == 1u8))
+                }
+            }
+        }
+    }
+    let Ok(()) = std.cursor.end(cur) else {
+        return Error(())
+    }
+    Ok(())
+}
+
 fn read_dir_entries(
     root: Dir,
     path: String,
@@ -310,7 +417,7 @@ fn read_dir_entries(
     mut raw_buf: Bytes,
     mut dir_names: Option[String],
     mut raw_entries: Option[List[RawEntry]],
-) -> Result[DirScan, ()] waits {
+) -> Result[DirScan, ()] {
     let at: Option[String] = if path == "" {
         None
     } else {
@@ -339,64 +446,15 @@ fn read_dir_entries(
             Ok(n) => n,
             Error(_) => return Error(()),
         }
-        let buf_len = list.len(raw_buf)
-        let mut offset = 0u64
-        for _ in 0u64 .. count {
-            if buf_len - offset < 3 {
-                return Error(())
-            }
-            let kind = raw_buf[offset]
-            if kind > 3u8 {
-                return Error(())
-            }
-            let size: u16 = list.word_le(raw_buf, offset + 1)
-            let from = offset + 3
-            let name_len: u64 = int.widen(size)
-            if name_len > buf_len - from {
-                return Error(())
-            }
-            offset = from + name_len
-            let raw_name = list.slice(raw_buf, from, offset)
-            let Some(text) = string.view_utf8(raw_name) else {
-                return Error(())
-            }
-            if ignore && name_len > 0 && raw_buf[from] == b'.' {
-                if name_len == 4 && text == ".git" {
-                    scan.has_git = true
-                    if kind != 0u8 {
-                        scan.has_git_dir = true
-                    }
-                } else if name_len == 10 && text == ".gitignore" {
-                    scan.has_gitignore = true
-                } else if name_len == 7 && text == ".ignore" {
-                    scan.has_ignore = true
-                } else if name_len == 9 && text == ".rgignore" {
-                    scan.has_rgignore = true
-                }
-            }
-            if kind <= 1u8 {
-                if skip_hidden && name_len > 0 && raw_buf[from] == b'.' {
-                    continue
-                }
-                if let None = dir_names {
-                    dir_names = Some(string.new())
-                }
-                if let None = raw_entries {
-                    raw_entries = Some(list.new())
-                }
-                if let Some(mut names) = dir_names {
-                    let start = string.byte_len(names)
-                    string.push(mut names, text)
-                    let end = string.byte_len(names)
-                    if let Some(mut entries) = raw_entries {
-                        list.push(mut entries, RawEntry(start: start, end: end, dir: kind == 1u8))
-                    }
-                }
-            }
-        }
-        if offset != buf_len {
-            return Error(())
-        }
+        parse_dir_chunk(
+            raw_buf,
+            count,
+            ignore,
+            skip_hidden,
+            mut scan,
+            mut dir_names,
+            mut raw_entries,
+        )?
         if count == 0 {
             break
         }
@@ -444,8 +502,8 @@ fn enter_dir(
     parent_git: bool,
     restore_path: u64,
     restore_show: u64,
-) waits {
-    let skip_hidden = !c.ignore && !c.hidden && list.is_empty(filters.rules)
+) {
+    let skip_hidden = !c.ignore && !c.hidden && !filters.has_rules
     let Ok(
         scan,
     ) = read_dir_entries(
@@ -500,7 +558,7 @@ fn enter_dir(
     let mut has_subdir = false
     if let Some(mut entries) = w.raw_entries {
         if let Some(names) = w.dir_names {
-            if list.is_empty(filters.rules) && !has_layers(w.ignore) {
+            if !filters.has_rules && !has_layers(w.ignore) {
                 if c.hidden || skip_hidden {
                     kept = total
                     for i in 0u64 .. total {
@@ -532,6 +590,7 @@ fn enter_dir(
                         c,
                         filters,
                         w.ignore,
+                        mut w.glob_hits,
                         name,
                         mut w.cur_path,
                         path_prefix,
@@ -657,13 +716,14 @@ fn visit_dir(
     label: String,
     filters: Filters,
     mut s: Scratch,
-) waits {
+) {
     let mut w = WalkState(
         ignore: None,
         stack: None,
         raw_buf: list.with_capacity(8192),
         dir_names: None,
         raw_entries: None,
+        glob_hits: list.new(),
         cur_path: string.from(path),
         cur_show: string.from(label),
     )
@@ -722,12 +782,12 @@ fn visit_dir(
     }
 }
 
-fn resolve(root: Dir, label: String) -> Result[String, String] waits {
+fn resolve(root: Dir, label: String) -> Result[String, String] {
     let mut parts: List[String] = list.new()
     if !string.starts_with(label, "/") {
         let cwd = std.dir.cwd_relative(root) ?=> |_| "cannot locate working directory"
         for component in cwd {
-            let Some(name) = std.dir.name_text(component) else {
+            let Some(name) = std.dir.path_text(component) else {
                 return Error("non-UTF-8 directory")
             }
             list.push(mut parts, string.from(name))
@@ -752,6 +812,18 @@ fn resolve(root: Dir, label: String) -> Result[String, String] waits {
     Ok(take path)
 }
 
+fn validate_path(root: Dir, label: String) -> Result[(), String] {
+    let path = resolve(root, label)?
+    if path == "" {
+        return Ok(())
+    }
+    let stat = std.dir.stat(root, path) ?=> |_| "cannot access path"
+    match stat.kind {
+        Directory | File => Ok(()),
+        Symlink | Other => Error("expected a regular file or directory"),
+    }
+}
+
 fn visit(
     mut r: Runner,
     c: Config,
@@ -759,7 +831,7 @@ fn visit(
     label: String,
     filters: Filters,
     mut s: Scratch,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let path = resolve(root, label)?
     if path == "" {
         visit_dir(mut r, c, root, path, label, filters, mut s)

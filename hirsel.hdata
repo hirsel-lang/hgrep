@@ -22,10 +22,10 @@ pkg_v1.Workspace(
                 Published(
                     package: "hirsel.ai/glob",
                     major: 1,
-                    root: "sha256:087c480f0db341a1362ab5fbc925dbbf67e4ee68ac6eb9a06906e581a461d2ca",
+                    root: "sha256:c45d1fc2bfaf485b8337094f25e1c04a894f3cbf99441e93f0ba0274a1f0159e",
                     locator: Git(
                         url: "https://github.com/hirsel-lang/glob",
-                        rev: "a47d67af91fa1347b8020dc67ab7ee18ab750602",
+                        rev: "35bc1466c125a1166be684ef69c3c69e8d4ec1cf",
                     ),
                     authority: [],
                 ),
@@ -33,6 +33,12 @@ pkg_v1.Workspace(
             ("hgrep", Path(package: "hirsel.ai/hgrep", major: 0, path: "lib", authority: [])),
             ("std", Toolchain(package: "std", major: 1, authority: [])),
         ],
+        tests: Some(Tests(
+            sources: [("cli_laws.hirsel", "main")],
+            root_limit: Some(268435456),
+            grants: [],
+            runs: [],
+        )),
         build: Some(Build(root_limit: Some(1073741824))),
     )),
 )

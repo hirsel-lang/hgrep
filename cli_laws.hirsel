@@ -1,0 +1,197 @@
+fn push_raw_entry(mut buf: Bytes, kind: u8, name: Bytes) {
+    list.push(mut buf, kind)
+    let n: u64 = list.len(name)
+    list.push(mut buf, int.truncate(n & 255))
+    list.push(mut buf, int.truncate((n >> 8) & 255))
+    list.append(mut buf, name)
+}
+
+@test
+fn non_utf8_filename_skips_entry_without_aborting_dir() {
+    let mut buf: Bytes = list.new()
+    push_raw_entry(mut buf, 0u8, b"alpha.txt")
+    push_raw_entry(mut buf, 0u8, b"bad\xffname.txt")
+    push_raw_entry(mut buf, 0u8, b".gitignore")
+    push_raw_entry(mut buf, 1u8, b"sub")
+    push_raw_entry(mut buf, 0u8, b"omega.txt")
+
+    let mut scan = DirScan(
+        has_git: false,
+        has_git_dir: false,
+        has_gitignore: false,
+        has_ignore: false,
+        has_rgignore: false,
+    )
+    let mut dir_names: Option[String] = None
+    let mut raw_entries: Option[List[RawEntry]] = None
+    let res = parse_dir_chunk(buf, 5, true, false, mut scan, mut dir_names, mut raw_entries)
+    assert(result.is_ok(res))
+    assert(scan.has_gitignore)
+    let Some(names) = dir_names else {
+        fail("expected parsed entry names")
+    }
+    let Some(entries) = raw_entries else {
+        fail("expected parsed entries")
+    }
+    // 4 valid UTF-8 entries preserved; non-UTF-8 entry skipped cleanly
+    assert(list.len(entries) == 4)
+    assert(string.slice(names, entries[0].start, entries[0].end) == "alpha.txt")
+    assert(!entries[0].dir)
+    assert(string.slice(names, entries[1].start, entries[1].end) == ".gitignore")
+    assert(string.slice(names, entries[2].start, entries[2].end) == "sub")
+    assert(entries[2].dir)
+    assert(string.slice(names, entries[3].start, entries[3].end) == "omega.txt")
+
+    // Truncated chunk still returns Error(())
+    let mut bad: Bytes = list.new()
+    list.push(mut bad, 0u8)
+    list.push(mut bad, 5u8)
+    list.push(mut bad, 0u8)
+    list.append(mut bad, b"ab")
+    let mut bad_names: Option[String] = None
+    let mut bad_entries: Option[List[RawEntry]] = None
+    assert(
+        !result
+            .is_ok(parse_dir_chunk(bad, 1, false, false, mut scan, mut bad_names, mut bad_entries)),
+    )
+}
+
+@test
+fn zero_limit_validates_paths_before_exiting() {
+    let mut errors: List[String] = list.new()
+    let missing_status = check_zero_limit_paths(
+        ["-", "existing.txt", "missing.txt"],
+        fn(path: String) -> Result[(), String] {
+            if path == "missing.txt" {
+                Error("cannot access path")
+            } else {
+                Ok(())
+            }
+        },
+        fn(path: String, msg: String) {
+            list.push(mut errors, "\(path): \(msg)")
+        },
+    )
+    assert(missing_status == 2u8)
+    assert(list.len(errors) == 1)
+    assert(errors[0] == "missing.txt: cannot access path")
+
+    let mut ok_errors: List[String] = list.new()
+    let ok_status = check_zero_limit_paths(
+        ["-", "existing.txt"],
+        fn(_: String) -> Result[(), String] {
+            Ok(())
+        },
+        fn(path: String, _: String) {
+            list.push(mut ok_errors, string.from(path))
+        },
+    )
+    assert(ok_status == 1u8)
+    assert(list.is_empty(ok_errors))
+}
+
+@test
+fn globset_filters_preserve_last_rule_precedence() {
+    let Ok(rules) = filters(["*.rs", "!src/skip.rs", "src/keep/*.rs"]) else {
+        fail("expected globs to compile")
+    }
+    let c = options()
+    let mut hits: List[u64] = list.new()
+    let mut cur_path = string.from("src/")
+    let mut cur_show = string.from("./src/")
+    assert(included_entry(
+        c,
+        rules,
+        None,
+        mut hits,
+        "main.rs",
+        mut cur_path,
+        4,
+        mut cur_show,
+        6,
+        false,
+    ))
+    assert(
+        !included_entry(
+            c,
+            rules,
+            None,
+            mut hits,
+            "skip.rs",
+            mut cur_path,
+            4,
+            mut cur_show,
+            6,
+            false,
+        ),
+    )
+    assert(
+        !included_entry(
+            c,
+            rules,
+            None,
+            mut hits,
+            "notes.txt",
+            mut cur_path,
+            4,
+            mut cur_show,
+            6,
+            false,
+        ),
+    )
+}
+
+@test
+fn json_builder_formats_valid_events_and_binary_lines() {
+    let begin = format_json_begin("a\"b\\c\n.txt")
+    region arena {
+        let Ok(doc) = std.json.parse(arena, begin) else {
+            fail("begin event should be valid JSON")
+        }
+        assert(std.json.text_field(doc, "type") == Ok("begin"))
+        let Some(data) = std.json.field(doc, "data") else {
+            fail("missing data")
+        }
+        let Some(path) = std.json.field(data, "path") else {
+            fail("missing path")
+        }
+        assert(std.json.text_field(path, "text") == Ok("a\"b\\c\n.txt"))
+    }
+
+    let stats = Stats(searches: 1, files: 1, searched: 12, printed: 34, lines: 2, hits: 3)
+    let end = format_json_end("file.txt", Some(7), stats)
+    region arena {
+        let Ok(doc) = std.json.parse(arena, end) else {
+            fail("end event should be valid JSON")
+        }
+        assert(std.json.text_field(doc, "type") == Ok("end"))
+        let Some(data) = std.json.field(doc, "data") else {
+            fail("missing data")
+        }
+        assert(std.json.u64_field(data, "binary_offset") == Ok(7))
+        let Some(s) = std.json.field(data, "stats") else {
+            fail("missing stats")
+        }
+        assert(std.json.u64_field(s, "matches") == Ok(3))
+    }
+
+    let mut b_utf8 = std.json.builder()
+    write_json_bytes(mut b_utf8, b"hello \"world\"", true)
+    let utf8_json = std.json.finish_builder(take b_utf8)
+    region arena {
+        let Ok(doc) = std.json.parse(arena, utf8_json) else {
+            fail("utf8 bytes object should be valid JSON")
+        }
+        assert(std.json.text_field(doc, "text") == Ok("hello \"world\"\n"))
+    }
+
+    let mut b_raw = std.json.builder()
+    write_json_bytes(mut b_raw, b"hi\xff", true)
+    let raw_json = std.json.finish_builder(take b_raw)
+    region arena {
+        let Ok(doc) = std.json.parse(arena, raw_json) else {
+            fail("binary bytes object should be valid JSON")
+        }
+        assert(std.json.text_field(doc, "bytes") == Ok("aGn/Cg=="))
+    }
+}
